@@ -844,7 +844,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       const res = await fetch(`${api}/compile`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ clean }),
+        // Tell the server which edits we have, so it compiles nothing older than what is on screen.
+        body: JSON.stringify({ clean, seen: btoa(String.fromCharCode(...Y.encodeStateVector(doc))) }),
       });
       if (!res.ok && res.status !== 409) toast('コンパイルの開始に失敗しました', 'error');
     } catch {

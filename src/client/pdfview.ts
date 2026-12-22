@@ -19,6 +19,8 @@ export class PdfView {
   private doc: pdfjs.PDFDocumentProxy | null = null;
   private zoom = 1; // 1 = fit width
   private observer: IntersectionObserver;
+  /** Frees pages that are far from view, so a long document does not keep hundreds of bitmaps alive. */
+  private evictor: IntersectionObserver;
   private rendered = new WeakSet<Element>();
   private generation = 0;
   private resizeTimer = 0;
@@ -51,6 +53,19 @@ export class PdfView {
       else if (e.key === '-') this.setZoom(-1);
       else if (e.key === '0') this.setZoom(0);
     });
+    this.evictor = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const holder = entry.target as HTMLElement;
+          if (entry.isIntersecting || !this.rendered.has(holder)) continue;
+          this.rendered.delete(holder);
+          // Zero-sized canvases release their backing store immediately instead of waiting for GC.
+          for (const canvas of holder.querySelectorAll('canvas')) canvas.width = canvas.height = 0;
+          holder.replaceChildren();
+        }
+      },
+      { root: container, rootMargin: '4000px 0px' },
+    );
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) if (entry.isIntersecting) void this.renderPage(entry.target as HTMLElement);
@@ -147,6 +162,7 @@ export class PdfView {
     const scale = (available / base.width) * this.zoom;
 
     this.observer.disconnect();
+    this.evictor.disconnect();
     const holders: HTMLElement[] = [];
     for (let n = 1; n <= doc.numPages; n++) {
       const holder = h('div', { class: 'pdf-page', dataset: { page: String(n), scale: String(scale) } });
@@ -169,7 +185,10 @@ export class PdfView {
     clear(this.pages);
     this.pages.append(...holders);
     this.container.scrollTop = scrollRatio * this.container.scrollHeight;
-    for (const holder of holders) this.observer.observe(holder);
+    for (const holder of holders) {
+      this.observer.observe(holder);
+      this.evictor.observe(holder);
+    }
     this.onZoomChange(this.zoom === 1 ? '幅に合わせる' : Math.round(this.zoom * 100) + '%');
     this.updateCurrentPage();
   }
@@ -196,10 +215,15 @@ export class PdfView {
         viewport,
         transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
       }).promise;
-      if (generation !== this.generation || !holder.isConnected) return;
+      if (generation !== this.generation || !holder.isConnected || !this.rendered.has(holder)) {
+        canvas.width = canvas.height = 0;
+        return;
+      }
       // Invisible text over the pixels makes the page selectable and searchable.
       const textLayer = h('div', { class: 'textLayer' });
-      holder.replaceChildren(canvas, textLayer);
+      // Keep anything else on the page (the SyncTeX marker may have been placed before the page was drawn).
+      holder.querySelectorAll('canvas, .textLayer').forEach((n) => n.remove());
+      holder.prepend(canvas, textLayer);
       await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport }).render();
     } catch (err) {
       if (generation === this.generation) console.warn('failed to render page', holder.dataset.page, err);

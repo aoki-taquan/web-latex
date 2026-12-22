@@ -175,6 +175,22 @@ export class ProjectRoom extends DurableObject<Env> {
     return this.shareInfo(true);
   }
 
+  /** Resolve once the document has caught up with the given state vector (base64), or after a few seconds. */
+  private async waitForState(seen: string): Promise<void> {
+    let wanted: Map<number, number>;
+    try {
+      wanted = Y.decodeStateVector(Uint8Array.from(atob(seen), (c) => c.charCodeAt(0)));
+    } catch {
+      return;
+    }
+    const behind = () => {
+      const have = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+      for (const [client, clock] of wanted) if ((have.get(client) ?? 0) < clock) return true;
+      return false;
+    };
+    for (let waited = 0; behind() && waited < 15_000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+  }
+
   /** Remove the project for good: document, files, history, PDF, and its sandbox. */
   private async deleteProject(): Promise<Response> {
     const id = this.projectId!;
@@ -581,8 +597,11 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   private async handleCompile(request: Request): Promise<Response> {
-    const body = (await request.json().catch(() => ({}))) as { clean?: boolean };
+    const body = (await request.json().catch(() => ({}))) as { clean?: boolean; seen?: string };
     const by = decodeURIComponent(request.headers.get('x-wl-user') ?? '');
+    // The request can overtake the caller's latest edits, which travel over the WebSocket.
+    // Wait until this document contains everything the caller had when they asked.
+    if (typeof body.seen === 'string') await this.waitForState(body.seen);
     if (this.compiling) return json({ error: 'すでにコンパイル中です' }, 409);
     this.compiling = true;
 
