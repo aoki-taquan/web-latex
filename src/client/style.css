@@ -1682,3 +1682,37 @@ kbd {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+.empty .hint {
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+
+.empty-title {
+  color: var(--text);
+  font-weight: 600;
+  margin: 0;
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.spinner {
+  width: 26px;
+  height: 26px;
+  margin: 0 auto 12px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

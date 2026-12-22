@@ -877,6 +877,27 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       clearInterval(tick);
       tick = 0;
     }
+    // With no PDF yet, the big empty area says what is going on and what to do next.
+    if (!pdf.hasDocument) {
+      if (compiling) pdfEmpty.replaceChildren(h('div', null, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', null, 'コンパイルしています…'), h('p', { class: 'hint' }, '初回やしばらくぶりのときは、環境の起動に 1 分ほどかかることがあります。')));
+      else if (b.status === 'error') {
+        const hasLog = problems.length > 0;
+        pdfEmpty.replaceChildren(
+          h(
+            'div',
+            null,
+            h('p', { class: 'empty-title' }, hasLog ? 'コンパイルに失敗しました' : (b.message || 'コンパイルに失敗しました')),
+            h('p', { class: 'hint' }, hasLog ? 'ログでエラーの場所を確認できます。' : '少し待ってからもう一度お試しください。'),
+            h(
+              'div',
+              { class: 'empty-actions' },
+              hasLog ? h('button', { class: 'btn', onclick: () => showOutputTab('log') }, 'ログを見る') : null,
+              canEdit ? h('button', { class: 'btn primary', onclick: () => void compile() }, 'もう一度コンパイル') : null,
+            ),
+          ),
+        );
+      } else pdfEmpty.replaceChildren(canEdit ? 'まだ PDF がありません。「コンパイル」を押してください。' : 'まだ PDF がありません。');
+    }
     if (compiling) return;
     if (b.status === 'success' && warnings) statusEl.textContent = `成功（警告 ${warnings} 件）· ${((b.durationMs ?? 0) / 1000).toFixed(1)} 秒`;
     else if (b.status === 'success') statusEl.textContent = `成功 · ${((b.durationMs ?? 0) / 1000).toFixed(1)} 秒`;
@@ -973,7 +994,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       }
     }
     // Stay on the PDF when there is one; jump to the log only when a build left nothing to show.
-    showOutputTab(b.status === 'error' && !pdfOk && !pdf.hasDocument ? 'log' : outputTab);
+    // A LaTeX error with nothing to show goes straight to the log; an infrastructure failure has no log to read.
+    showOutputTab(b.status === 'error' && !pdfOk && !pdf.hasDocument && problems.length > 0 ? 'log' : outputTab);
     renderBuild();
   }
 
