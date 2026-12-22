@@ -3,6 +3,7 @@
 Cloudflare Containers を活用した、ブラウザで動く LaTeX 共同編集環境（Overleaf 風）。
 
 - **リアルタイム共同編集** — URL を共有するだけ。相手のカーソルと選択範囲が見えます（Yjs / CRDT）
+- **Cloudflare Access でサインイン** — 表示名も Access から取得
 - **制限の緩い LaTeX** — TeX Live フル、`-shell-escape` 有効、コンテナからのネットワークアクセス可、タイムアウト 5 分（変更可）
 - **エンジン** — pdfLaTeX / LuaLaTeX / XeLaTeX / upLaTeX / pLaTeX（dvipdfmx）/ プロジェクトの `latexmkrc` に従う
 - **latexmk** による自動再実行（BibTeX / Biber / 索引など）と差分ビルド
@@ -22,7 +23,8 @@ Cloudflare Containers を活用した、ブラウザで動く LaTeX 共同編集
 
 | パス | 役割 |
 | --- | --- |
-| `src/worker/index.ts` | ルーティング、プロジェクト作成、任意のパスワード保護 |
+| `src/worker/index.ts` | ルーティング、プロジェクト作成 |
+| `src/worker/access.ts` | Cloudflare Access の JWT 検証とユーザー名の取得 |
 | `src/worker/room.ts` | `ProjectRoom`: 共同編集の同期・永続化・コンパイル制御 |
 | `src/worker/compiler.ts` | `LatexCompiler`: コンテナのライフサイクル |
 | `container/` | コンテナイメージ（`Dockerfile`）とコンパイルサーバー（`server/server.mjs`） |
@@ -61,23 +63,33 @@ npm run deploy
 
 イメージを小さくしたい場合は `container/Dockerfile` の `TEXLIVE_IMAGE` を `texlive/texlive:latest-medium` などに変えてください（その分使えるパッケージは減ります。日本語には `latest-full` が無難です）。
 
-### アクセス制限（推奨）
+### Cloudflare Access（必須）
 
-既定では**認証がありません**。URL を知っていれば誰でもプロジェクトを作成・編集・コンパイルできます。公開する場合は次のどちらかを設定してください。
+サインインは Cloudflare Access に任せています。Worker は Access が付ける JWT（`Cf-Access-Jwt-Assertion` ヘッダーまたは `CF_Authorization` クッキー）の署名・発行元・AUD・有効期限を検証し、通らないリクエストは API を一切使えません。未設定のままデプロイすると API は 503 を返します。
 
-- 共有パスワード: 設定すると API 全体がパスワード必須になります。
+1. Zero Trust ダッシュボードで **Access → Applications → Add an application → Self-hosted** を選び、この Worker のドメイン（カスタムドメインまたは `*.workers.dev`）全体を対象にして、許可するユーザーのポリシーを作る。
+2. 作成したアプリケーションの **Application Audience (AUD) Tag** と、チーム名（`<チーム名>.cloudflareaccess.com`）を `wrangler.jsonc` の `vars` に書く。
 
-  ```bash
-  npx wrangler secret put ACCESS_PASSWORD
-  ```
+   ```jsonc
+   "ACCESS_TEAM_DOMAIN": "myteam",
+   "ACCESS_AUD": "<AUD タグ>",
+   ```
 
-- もしくは Cloudflare Access をこの Worker のドメインに設定する。
+3. `npm run deploy` で反映する。
 
-プロジェクトの URL（`/p/<ランダムな ID>`）自体が編集権限です。アカウントや閲覧専用リンクはありません。「最近開いたプロジェクト」はブラウザの localStorage に保存されます。
+表示名（カーソル、アバター、「◯◯ がコンパイル中」）は Access から取得します。ID プロバイダーが返す名前（Access の `get-identity`）を使い、無ければメールアドレスの `@` より前になります。ユーザーが自分で名前を変えることはできません。
+
+Access を通った人のうち、プロジェクトの URL（`/p/<ランダムな ID>`）を知っている人がそのプロジェクトを編集できます。プロジェクト単位の権限や閲覧専用リンクはありません。「最近開いたプロジェクト」はブラウザの localStorage に保存されます。
 
 ## 開発
 
+ローカルでは Access を通らないので、`.dev.vars` に `AUTH_DISABLED=true` を書いて認証を無効にします（本番には絶対に設定しないでください）。
+
 Docker がある場合（本番と同じくコンテナでコンパイル）:
+
+```bash
+echo 'AUTH_DISABLED=true' > .dev.vars
+```
 
 ```bash
 npm run dev
@@ -86,7 +98,7 @@ npm run dev
 Docker 無しで動かす場合は、ローカルに TeX Live + latexmk を入れ、コンパイルサーバーを直接起動します。
 
 ```bash
-echo 'COMPILER_URL=http://127.0.0.1:8080' > .dev.vars
+printf 'COMPILER_URL=http://127.0.0.1:8080\nAUTH_DISABLED=true\n' > .dev.vars
 ```
 
 ```bash

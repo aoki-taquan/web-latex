@@ -1,8 +1,8 @@
 import { TEMPLATES, TEMPLATE_LABELS } from '../shared/protocol';
 import { clear, h, toast } from './dom';
-import { forgetProject, recentProjects } from './storage';
+import { forgetProject, recentProjects, type User } from './storage';
 
-export function showHome(root: HTMLElement, navigate: (path: string) => void): void {
+export function showHome(root: HTMLElement, navigate: (path: string) => void, user: User): void {
   document.title = 'web-latex';
   const nameInput = h('input', { type: 'text', placeholder: '無題のプロジェクト', maxLength: 200, 'aria-label': 'プロジェクト名' });
   const templateSelect = h(
@@ -73,6 +73,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void): v
           h('h1', null, 'web-latex'),
           h('p', { class: 'muted' }, 'ブラウザで動く LaTeX 共同編集環境。URL を共有するだけで一緒に書けます。'),
         ),
+        h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
       h('section', { class: 'card' }, h('h2', null, 'プロジェクトを作成'), form),
       h('section', { class: 'card' }, h('h2', null, '最近開いたプロジェクト'), list),

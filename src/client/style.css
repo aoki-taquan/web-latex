@@ -227,6 +227,17 @@ a:focus-visible,
   margin: 4px 0 0;
 }
 
+.whoami {
+  margin-left: auto;
+  display: grid;
+  justify-items: end;
+  font-size: 12px;
+}
+
+.whoami strong {
+  font-size: 14px;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -398,7 +409,6 @@ a:focus-visible,
 }
 
 .avatar.me {
-  cursor: pointer;
   box-shadow: 0 0 0 1px var(--border);
 }
 

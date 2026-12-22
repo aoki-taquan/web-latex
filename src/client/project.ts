@@ -18,7 +18,7 @@ import { clear, confirmDialog, downloadBlob, h, promptDialog, showMenu, toast, t
 import { Editor } from './editor';
 import { PdfView } from './pdfview';
 import { parseLog, type Problem } from './logparse';
-import { getUser, rememberProject, setUserName, store } from './storage';
+import { colorFor, rememberProject, store, type User } from './storage';
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const STALE_COMPILE_MS = 15 * 60 * 1000;
@@ -29,7 +29,7 @@ interface TreeNode {
   children?: Map<string, TreeNode>;
 }
 
-export async function openProject(root: HTMLElement, id: string): Promise<void> {
+export async function openProject(root: HTMLElement, id: string, user: User): Promise<void> {
   const api = `/api/projects/${id}`;
   const info = await fetch(`${api}/info`);
   if (!info.ok) {
@@ -54,8 +54,8 @@ export async function openProject(root: HTMLElement, id: string): Promise<void> 
   const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${id}`;
   const provider = new WebsocketProvider(wsBase, 'ws', doc);
   const awareness = provider.awareness;
-  const user = getUser();
-  awareness.setLocalStateField('user', { name: user.name, color: user.color, colorLight: user.color + '33' });
+  const color = colorFor(user);
+  awareness.setLocalStateField('user', { name: user.name, color, colorLight: color + '33' });
 
   // ------------------------------------------------------------- skeleton
   const nameInput = h('input', { class: 'project-name', 'aria-label': 'プロジェクト名', spellcheck: false, maxLength: 200 });
@@ -569,7 +569,7 @@ export async function openProject(root: HTMLElement, id: string): Promise<void> 
       const res = await fetch(`${api}/compile`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ by: user.name, clean }),
+        body: JSON.stringify({ clean }),
       });
       if (!res.ok && res.status !== 409) toast('コンパイルの開始に失敗しました', 'error');
     } catch {
@@ -706,16 +706,7 @@ export async function openProject(root: HTMLElement, id: string): Promise<void> 
     showMenu(projectMenuBtn, [
       { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
       { label: 'ZIP をインポート', action: () => zipInput.click() },
-      { label: '表示名を変更', action: () => void changeUserName() },
     ]);
-
-  async function changeUserName(): Promise<void> {
-    const name = (await promptDialog({ title: '表示名を変更', label: '共同編集者に表示される名前です。', value: user.name }))?.trim();
-    if (!name) return;
-    user.name = name.slice(0, 40);
-    setUserName(user.name);
-    awareness.setLocalStateField('user', { name: user.name, color: user.color, colorLight: user.color + '33' });
-  }
 
   function renderUsers(): void {
     clear(usersEl);
@@ -728,9 +719,9 @@ export async function openProject(root: HTMLElement, id: string): Promise<void> 
         h('button', {
           class: 'avatar' + (me ? ' me' : ''),
           style: `background:${u.color}`,
-          title: me ? `${u.name} (自分) — クリックで名前を変更` : u.name,
+          title: me ? `${u.name} (自分)` : u.name,
           'aria-label': u.name,
-          onclick: me ? () => void changeUserName() : undefined,
+          tabIndex: -1,
         }, [...u.name][0]?.toUpperCase() ?? '?'),
       );
     }

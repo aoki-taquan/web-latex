@@ -1,5 +1,6 @@
-import { h, toast } from './dom';
+import { h } from './dom';
 import { showHome } from './home';
+import type { User } from './storage';
 
 const root = document.getElementById('app')!;
 
@@ -8,40 +9,34 @@ function navigate(path: string): void {
   void route();
 }
 
-async function ensureSession(): Promise<boolean> {
+/** Sign-in is Cloudflare Access; the worker tells us who it let through. */
+async function currentUser(): Promise<User | null> {
   const res = await fetch('/api/session').catch(() => null);
-  if (!res?.ok) return true; // let the page itself surface connection problems
-  const session = (await res.json()) as { passwordRequired: boolean; authorized: boolean };
-  if (!session.passwordRequired || session.authorized) return true;
-
-  const input = h('input', { type: 'password', placeholder: 'パスワード', autocomplete: 'current-password', 'aria-label': 'パスワード' });
-  const form = h('form', { class: 'create' }, input, h('button', { class: 'btn primary', type: 'submit' }, 'ログイン'));
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const login = await fetch('/api/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: input.value }),
-    });
-    if (login.ok) void route();
-    else toast('パスワードが違います', 'error');
-  });
+  if (res?.ok) return ((await res.json()) as { user: User }).user;
+  const detail = res ? ((await res.json().catch(() => null)) as { error?: string } | null)?.error : null;
   root.replaceChildren(
-    h('main', { class: 'home' }, h('section', { class: 'card' }, h('h2', null, 'このサイトはパスワードで保護されています'), form)),
+    h(
+      'div',
+      { class: 'center-message' },
+      h('h1', null, res?.status === 401 ? 'ログインが必要です' : res ? 'サーバーの設定に問題があります' : 'サーバーに接続できません'),
+      h('p', { class: 'muted' }, detail ?? 'しばらくしてからもう一度お試しください。'),
+      // A full reload sends the browser back through the Access login page.
+      h('button', { class: 'btn primary', onclick: () => location.reload() }, '再読み込み'),
+    ),
   );
-  input.focus();
-  return false;
+  return null;
 }
 
 async function route(): Promise<void> {
-  if (!(await ensureSession())) return;
+  const user = await currentUser();
+  if (!user) return;
   const project = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)\/?$/);
   if (project) {
     // The editor (CodeMirror, pdf.js, Yjs) is only loaded when a project is opened.
     const { openProject } = await import('./project');
-    await openProject(root, project[1]);
+    await openProject(root, project[1], user);
   } else {
-    showHome(root, navigate);
+    showHome(root, navigate, user);
   }
 }
 

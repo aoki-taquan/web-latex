@@ -11,10 +11,15 @@
     "run_worker_first": ["/api/*"]
   },
   "vars": {
+    // Cloudflare Access (required). Team name from Zero Trust, e.g. "myteam" for myteam.cloudflareaccess.com,
+    // and the Application Audience (AUD) tag of the Access application that protects this Worker.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
     // Upper bound for a single compile, in seconds.
     "COMPILE_TIMEOUT_SEC": "300"
     // Local development without Docker: point at `npm run dev:compiler` via .dev.vars
     //   COMPILER_URL=http://127.0.0.1:8080
+    // Local development without Access: AUTH_DISABLED=true in .dev.vars (never in production)
   },
   "durable_objects": {
     "bindings": [

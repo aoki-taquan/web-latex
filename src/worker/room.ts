@@ -389,14 +389,15 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   private async handleCompile(request: Request): Promise<Response> {
-    const body = (await request.json().catch(() => ({}))) as { by?: string; clean?: boolean };
+    const body = (await request.json().catch(() => ({}))) as { clean?: boolean };
+    const by = decodeURIComponent(request.headers.get('x-wl-user') ?? '');
     if (this.compiling) return json({ error: 'すでにコンパイル中です' }, 409);
     this.compiling = true;
 
     const build = this.doc.getMap(Y_BUILD);
     const version = (build.get('version') as number | undefined) ?? 0;
     const startedAt = Date.now();
-    this.setBuild({ status: 'compiling', startedAt, by: String(body.by ?? '').slice(0, 80), message: '' });
+    this.setBuild({ status: 'compiling', startedAt, by, message: '' });
 
     try {
       this.collectGarbage();

@@ -9,8 +9,12 @@ export interface Env {
   COMPILE_TIMEOUT_SEC?: string;
   /** Dev only: talk to a compile server at this URL instead of starting a container. */
   COMPILER_URL?: string;
-  /** Optional shared password protecting the whole API (set with `wrangler secret put`). */
-  ACCESS_PASSWORD?: string;
+  /** Cloudflare Zero Trust team: "myteam" or "myteam.cloudflareaccess.com". */
+  ACCESS_TEAM_DOMAIN?: string;
+  /** Application Audience (AUD) tag of the Access application protecting this Worker. */
+  ACCESS_AUD?: string;
+  /** Dev only: "true" skips Access entirely. Never set this on a deployed Worker. */
+  AUTH_DISABLED?: string;
 }
 
 export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {

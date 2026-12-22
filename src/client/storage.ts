@@ -17,27 +17,20 @@ export const store = {
   },
 };
 
+/** The signed-in person, as Cloudflare Access reported them. */
 export interface User {
+  id: string;
   name: string;
-  color: string;
+  email: string;
 }
 
 const COLORS = ['#d9480f', '#1971c2', '#2f9e44', '#9c36b5', '#c2255c', '#0c8599', '#e67700', '#5f3dc4'];
 
-export function getUser(): User {
-  let user = store.get<User | null>('wl:user', null);
-  if (!user?.name || !user.color) {
-    user = {
-      name: `ゲスト${Math.floor(100 + Math.random() * 900)}`,
-      color: COLORS[Math.floor(Math.random() * COLORS.length)],
-    };
-    store.set('wl:user', user);
-  }
-  return user;
-}
-
-export function setUserName(name: string): void {
-  store.set('wl:user', { ...getUser(), name });
+/** Cursor colour derived from the account, so a person looks the same on every device. */
+export function colorFor(user: User): string {
+  let hash = 0;
+  for (const ch of user.id || user.email || user.name) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
+  return COLORS[hash % COLORS.length];
 }
 
 export interface RecentProject {

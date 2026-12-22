@@ -1,3 +1,4 @@
+import { AuthError, authenticate, type AccessUser } from './access';
 import { json, type Env } from './env';
 import { TEMPLATES as TEMPLATE_IDS, type TemplateId } from '../shared/protocol';
 
@@ -5,30 +6,12 @@ export { ProjectRoom } from './room';
 export { LatexCompiler } from './compiler';
 
 const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
-const COOKIE = 'wl_auth';
+/** Header carrying the verified user to the Durable Object; never accepted from the client. */
+const USER_HEADER = 'x-wl-user';
 
 function newProjectId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(15));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
-}
-
-async function authToken(password: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('web-latex:' + password));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-async function isAuthorized(request: Request, env: Env): Promise<boolean> {
-  if (!env.ACCESS_PASSWORD) return true;
-  const cookie = request.headers.get('cookie') ?? '';
-  const match = cookie.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]+)`));
-  return match !== null && timingSafeEqual(match[1], await authToken(env.ACCESS_PASSWORD));
 }
 
 export default {
@@ -49,22 +32,15 @@ export default {
       if (host !== url.host) return json({ error: 'cross-origin request refused' }, 403);
     }
 
-    if (path === '/api/session') {
-      return json({ passwordRequired: Boolean(env.ACCESS_PASSWORD), authorized: await isAuthorized(request, env) });
-    }
-    if (path === '/api/login' && request.method === 'POST') {
-      if (!env.ACCESS_PASSWORD) return json({ ok: true });
-      const body = (await request.json().catch(() => ({}))) as { password?: string };
-      if (typeof body.password !== 'string' || !timingSafeEqual(await authToken(body.password), await authToken(env.ACCESS_PASSWORD))) {
-        return json({ error: 'パスワードが違います' }, 401);
-      }
-      const secure = url.protocol === 'https:' ? '; Secure' : '';
-      return json({ ok: true }, 200, {
-        'set-cookie': `${COOKIE}=${await authToken(env.ACCESS_PASSWORD)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`,
-      });
+    let user: AccessUser;
+    try {
+      user = await authenticate(request, env);
+    } catch (err) {
+      if (err instanceof AuthError) return json({ error: err.message }, err.status);
+      throw err;
     }
 
-    if (!(await isAuthorized(request, env))) return json({ error: 'unauthorized' }, 401);
+    if (path === '/api/session') return json({ user });
 
     if (path === '/api/projects' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { name?: string; template?: string };
@@ -80,7 +56,9 @@ export default {
     const m = path.match(/^\/api\/projects\/([^/]+)(\/.*)?$/);
     if (m) {
       if (!ID_RE.test(m[1])) return json({ error: 'not found' }, 404);
-      return env.ROOM.get(env.ROOM.idFromName(m[1])).fetch(request);
+      const forwarded = new Request(request);
+      forwarded.headers.set(USER_HEADER, encodeURIComponent(user.name));
+      return env.ROOM.get(env.ROOM.idFromName(m[1])).fetch(forwarded);
     }
 
     return json({ error: 'not found' }, 404);
