@@ -27,6 +27,7 @@ import { openShare } from './share';
 import { loadPrefs, openPrefs, setPref } from './prefs';
 import { createReview } from './review';
 import { openSymbols } from './symbols';
+import { setImageResolver } from './visual';
 import { putHandoff, takeHandoff } from './handoff';
 import { countWords } from './wordcount';
 import { colorFor, store, type User } from './storage';
@@ -113,6 +114,19 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const projectMenuBtn = h('button', { class: 'btn icon', 'aria-label': 'プロジェクトメニュー', title: 'メニュー' }, '⋯');
   const shareBtn = h('button', { class: 'btn' }, '共有');
   const reviewBtn = h('button', { class: 'btn', title: 'チャットとコメント' }, 'レビュー');
+
+  // Figures in the visual mode: find the uploaded image a path refers to, the way LaTeX would.
+  setImageResolver((path) => {
+    const base = dirOf(mainFile());
+    for (const prefix of [base, '']) {
+      for (const ext of ['', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp']) {
+        const candidate = normalizePath(prefix + path + ext);
+        const asset = candidate ? assets.get(candidate) : undefined;
+        if (asset && /\.(png|jpe?g|gif|svg|webp)$/i.test(candidate!)) return `${api}/blob/${asset.id}?name=${encodeURIComponent(candidate!)}`;
+      }
+    }
+    return null;
+  });
 
   const review = createReview({
     doc,

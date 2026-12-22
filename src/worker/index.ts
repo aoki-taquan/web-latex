@@ -43,6 +43,20 @@ export default {
 
     if (path === '/api/session') return json({ user });
 
+    // Fetch a public GitHub repository as a ZIP for "create from GitHub". Only that one host is
+    // contacted, so this cannot be used to reach anything else from the worker.
+    if (path === '/api/import/github' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { repo?: unknown } | null;
+      const m = typeof body?.repo === 'string' ? body.repo.trim().match(/^(?:https?:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([\w./-]+))?\/?$/) : null;
+      if (!m) return json({ error: 'リポジトリは owner/name か GitHub の URL で指定してください' }, 400);
+      const upstream = await fetch(`https://codeload.github.com/${m[1]}/${m[2]}/zip/${m[3] ? encodeURIComponent(m[3]).replace(/%2F/g, '/') : 'HEAD'}`, {
+        headers: { 'user-agent': 'web-latex' },
+      }).catch(() => null);
+      if (!upstream?.ok) return json({ error: upstream?.status === 404 ? 'リポジトリが見つかりません（公開リポジトリのみ対応しています）' : 'GitHub から取得できませんでした' }, 502);
+      if (Number(upstream.headers.get('content-length') ?? 0) > 50 * 1024 * 1024) return json({ error: 'リポジトリが大きすぎます（50 MB まで）' }, 413);
+      return new Response(upstream.body, { headers: { 'content-type': 'application/zip', 'x-wl-name': encodeURIComponent(m[2]) } });
+    }
+
     const directory = env.USERS.get(env.USERS.idFromName(user.id));
     if (path === '/api/me/projects' && request.method === 'GET') {
       return json({ projects: await directory.list() });

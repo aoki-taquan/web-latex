@@ -1,4 +1,4 @@
-import type { Range } from '@codemirror/state';
+import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 
 // Maths rendering is sizeable and only wanted in the visual mode: loaded on first use.
@@ -19,8 +19,8 @@ class MathWidget extends WidgetType {
     return other.tex === this.tex && other.display === this.display;
   }
   toDOM(): HTMLElement {
-    const el = document.createElement('span');
-    el.className = 'cm-v-math';
+    const el = document.createElement(this.display ? 'div' : 'span');
+    el.className = this.display ? 'cm-v-math cm-v-display' : 'cm-v-math';
     el.title = this.tex;
     try {
       el.innerHTML = katex!.renderToString(this.tex, { throwOnError: false, displayMode: this.display, output: 'html' });
@@ -33,6 +33,70 @@ class MathWidget extends WidgetType {
     return false;
   }
 }
+
+/** Turns a path from \\includegraphics into something an <img> can load; set by the project screen. */
+let resolveImage: (path: string) => string | null = () => null;
+export function setImageResolver(fn: (path: string) => string | null): void {
+  resolveImage = fn;
+}
+
+class FigureWidget extends WidgetType {
+  constructor(private url: string, private name: string) {
+    super();
+  }
+  override eq(other: FigureWidget): boolean {
+    return other.url === this.url;
+  }
+  toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-v-figure';
+    const img = document.createElement('img');
+    img.src = this.url;
+    img.alt = this.name;
+    img.loading = 'lazy';
+    wrap.append(img);
+    return wrap;
+  }
+}
+
+const BLOCK_MATH = /\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}([\s\S]*?)\\end\{\1\2\}|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g;
+const FIGURE = /\\includegraphics(?:\[[^\]]*\])?\{([^}\n]+)\}/g;
+const mathReady = StateEffect.define<null>();
+
+/** Display maths and figures span lines or sit between them, which only a state field may decorate. */
+function buildBlocks(state: EditorState): DecorationSet {
+  const out: Range<Decoration>[] = [];
+  const text = state.doc.toString();
+  const { from: selFrom, to: selTo } = state.selection.main;
+  if (katex) {
+    BLOCK_MATH.lastIndex = 0;
+    for (let m = BLOCK_MATH.exec(text); m; m = BLOCK_MATH.exec(text)) {
+      const from = m.index;
+      const to = from + m[0].length;
+      // Only whole lines can be replaced by a block, and not the ones being edited.
+      const first = state.doc.lineAt(from);
+      const last = state.doc.lineAt(to);
+      if (first.from !== from || last.to !== to || (selFrom <= to && selTo >= from)) continue;
+      const body = (m[3] ?? m[4] ?? m[5] ?? '').replace(/\\label\{[^}]*\}/g, '').replace(/\\nonumber|\\notag/g, '');
+      const tex = m[1] === 'align' || m[1] === 'eqnarray' ? `\\begin{aligned}${body}\\end{aligned}` : m[1] === 'gather' || m[1] === 'multline' ? `\\begin{gathered}${body}\\end{gathered}` : body;
+      out.push(Decoration.replace({ widget: new MathWidget(tex.trim(), true), block: true }).range(from, to));
+    }
+  }
+  FIGURE.lastIndex = 0;
+  for (let m = FIGURE.exec(text); m; m = FIGURE.exec(text)) {
+    const url = resolveImage(m[1].trim());
+    if (url) out.push(Decoration.widget({ widget: new FigureWidget(url, m[1]), block: true, side: 1 }).range(state.doc.lineAt(m.index).to));
+  }
+  return Decoration.set(out, true);
+}
+
+const blockField = StateField.define<DecorationSet>({
+  create: buildBlocks,
+  update(value, tr) {
+    return tr.docChanged || tr.selection || tr.effects.some((e) => e.is(mathReady)) ? buildBlocks(tr.state) : value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 class BulletWidget extends WidgetType {
   toDOM(): HTMLElement {
@@ -97,13 +161,12 @@ function build(view: EditorView): DecorationSet {
   return Decoration.set(out, true);
 }
 
-/** Shows headings, emphasis, lists and inline maths formatted, while the text stays LaTeX source. */
-export const visualMode = ViewPlugin.fromClass(
+const inlinePlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
     constructor(view: EditorView) {
       this.decorations = build(view);
-      if (!katex) void loadMath().then(() => view.dispatch({}));
+      if (!katex) void loadMath().then(() => view.dispatch({ effects: mathReady.of(null) }));
     }
     update(update: ViewUpdate): void {
       if (update.docChanged || update.viewportChanged || update.selectionSet || update.transactions.length > 0) this.decorations = build(update.view);
@@ -112,7 +175,13 @@ export const visualMode = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
+/** Shows headings, emphasis, lists, maths and figures formatted, while the text stays LaTeX source. */
+export const visualMode = [inlinePlugin, blockField];
+
 export const visualTheme = EditorView.baseTheme({
+  '.cm-v-math.cm-v-display': { display: 'block', textAlign: 'center', padding: '8px 0', cursor: 'pointer' },
+  '.cm-v-figure': { textAlign: 'center', padding: '6px 0' },
+  '.cm-v-figure img': { maxWidth: '70%', maxHeight: '260px', border: '1px solid var(--border)', borderRadius: '4px', background: '#fff' },
   '.cm-v-heading': { fontFamily: 'var(--sans, system-ui, sans-serif)', fontWeight: '700', lineHeight: '1.5' },
   '.cm-v-chapter': { fontSize: '1.7em' },
   '.cm-v-section': { fontSize: '1.45em' },

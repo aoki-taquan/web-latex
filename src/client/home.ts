@@ -1,6 +1,6 @@
 import { putHandoff } from './handoff';
 import { TEMPLATES, TEMPLATE_LABELS } from '../shared/protocol';
-import { clear, h, toast } from './dom';
+import { clear, h, toast, promptDialog } from './dom';
 import type { User } from './storage';
 
 export function showHome(root: HTMLElement, navigate: (path: string) => void, user: User): void {
@@ -37,6 +37,28 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       zipBtn.textContent = 'ZIP から作成';
     }
   });
+  const githubBtn = h('button', { class: 'btn small', type: 'button', title: '公開されている GitHub リポジトリの内容を取り込みます' }, 'GitHub から作成');
+  githubBtn.onclick = async () => {
+    const repo = await promptDialog({ title: 'GitHub から作成', label: '公開リポジトリの URL、または owner/name', okLabel: '取り込む' });
+    if (!repo?.trim()) return;
+    githubBtn.disabled = true;
+    githubBtn.textContent = '取得中…';
+    try {
+      const zip = await fetch('/api/import/github', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo }) });
+      if (!zip.ok) throw new Error(((await zip.json().catch(() => null)) as { error?: string } | null)?.error ?? '取得できませんでした');
+      const name = nameInput.value.trim() || decodeURIComponent(zip.headers.get('x-wl-name') ?? '') || 'GitHub から';
+      const blob = await zip.blob();
+      const res = await fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, template: 'empty' }) });
+      if (!res.ok) throw new Error('プロジェクトを作成できませんでした');
+      const { id } = (await res.json()) as { id: string };
+      await putHandoff(id, { zip: blob });
+      navigate(`/p/${id}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '取得できませんでした', 'error');
+      githubBtn.disabled = false;
+      githubBtn.textContent = 'GitHub から作成';
+    }
+  };
   const form = h('form', { class: 'create' }, nameInput, templateSelect, createBtn, zipInput);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -154,7 +176,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         ),
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), zipBtn), form),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), h('span', { class: 'create-more' }, zipBtn, githubBtn)), form),
       h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list, archiveToggle),
     ),
   );

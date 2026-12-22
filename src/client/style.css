@@ -2008,3 +2008,8 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.create-more {
+  display: flex;
+  gap: 6px;
+}
