@@ -1,5 +1,5 @@
 import type { Role, Sharing } from '../shared/protocol';
-import { clear, h, toast } from './dom';
+import { clear, h, promptDialog, toast } from './dom';
 
 const LINK_LABELS: Record<Sharing['link'], string> = {
   edit: 'リンクを知っている人は編集できる',
@@ -36,6 +36,14 @@ export async function openShare(api: string, role: Role): Promise<void> {
     if (!r?.ok) toast('共有設定を保存できませんでした', 'error');
   };
 
+  const transfer = async () => {
+    const email = await promptDialog({ title: 'オーナーを譲る', label: '新しいオーナーのメールアドレス。あなたは編集者として残り、共有設定の変更や削除はできなくなります。', okLabel: '譲る' });
+    if (!email?.trim()) return;
+    const r = await fetch(`${api}/owner`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }) }).catch(() => null);
+    if (!r?.ok) return toast(((await r?.json().catch(() => null)) as { error?: string } | null)?.error ?? '変更できませんでした', 'error');
+    dialog.close();
+    toast('オーナーを変更しました');
+  };
   const body = h('div');
   if (isOwner) {
     const link = h(
@@ -101,6 +109,8 @@ export async function openShare(api: string, role: Role): Promise<void> {
       h('h3', null, '個別に招待'),
       members,
       add,
+      h('h3', null, 'オーナー'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => void transfer() }, 'オーナーを別の人に譲る'),
       h('p', { class: 'muted', style: 'margin-top:12px;font-size:12px' }, 'Cloudflare Access にログインするメールアドレスで指定します。招待した人にもこのリンクを送ってください。変更はすぐに反映されます。'),
     );
   } else {

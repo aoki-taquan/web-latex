@@ -1933,3 +1933,18 @@ kbd {
     z-index: 5;
   }
 }
+
+.recent li .btn.small {
+  opacity: 0;
+}
+
+.recent li:hover .btn.small,
+.recent li:focus-within .btn.small {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .recent li .btn.small {
+    opacity: 1;
+  }
+}

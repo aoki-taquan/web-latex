@@ -62,10 +62,13 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     id: string;
     name: string;
     openedAt: number;
+    archived: boolean;
   }
+  let showArchived = false;
   let projects: Project[] | null = null;
   const filter = h('input', { type: 'text', class: 'filter', placeholder: 'プロジェクトを検索…', 'aria-label': 'プロジェクトを検索', hidden: true });
   const list = h('ul', { class: 'recent' });
+  const archiveToggle = h('button', { class: 'link', hidden: true, onclick: () => ((showArchived = !showArchived), renderList()) });
   const relative = new Intl.RelativeTimeFormat('ja', { numeric: 'auto' });
   const ago = (time: number): string => {
     const minutes = Math.round((time - Date.now()) / 60000);
@@ -82,10 +85,14 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     }
     filter.hidden = projects.length < 6;
     const query = filter.value.trim().toLowerCase();
-    const shown = projects.filter((p) => p.name.toLowerCase().includes(query));
+    const archivedCount = projects.filter((p) => p.archived).length;
+    if (archivedCount === 0) showArchived = false;
+    archiveToggle.hidden = archivedCount === 0;
+    archiveToggle.textContent = showArchived ? '← プロジェクト一覧に戻る' : `アーカイブ (${archivedCount})`;
+    const shown = projects.filter((p) => p.archived === showArchived && p.name.toLowerCase().includes(query));
     if (shown.length === 0) {
       list.append(
-        h('li', { class: 'muted recent-empty' }, projects.length === 0 ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
+        h('li', { class: 'muted recent-empty' }, projects.filter((p) => !p.archived).length === 0 && !showArchived && !query ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
       );
       return;
     }
@@ -101,6 +108,15 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       });
       list.append(
         h('li', null, link,
+          h('button', {
+            class: 'btn small',
+            'aria-label': `${p.name} を${p.archived ? 'アーカイブから戻す' : 'アーカイブする'}`,
+            onclick: () => {
+              p.archived = !p.archived;
+              renderList();
+              void fetch(`/api/me/projects/${p.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ archived: p.archived }) });
+            },
+          }, p.archived ? '戻す' : 'アーカイブ'),
           h('button', {
             class: 'btn icon small',
             title: '一覧から外す (プロジェクト自体は削除されません)',
@@ -139,7 +155,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
       h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), zipBtn), form),
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list, archiveToggle),
     ),
   );
   nameInput.focus();

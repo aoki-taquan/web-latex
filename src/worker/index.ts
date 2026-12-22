@@ -48,6 +48,11 @@ export default {
       return json({ projects: await directory.list() });
     }
     const mine = path.match(/^\/api\/me\/projects\/([^/]+)$/);
+    if (mine && request.method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as { archived?: unknown } | null;
+      await directory.setArchived(mine[1], body?.archived === true);
+      return json({ ok: true });
+    }
     if (mine && request.method === 'DELETE') {
       await directory.remove(mine[1]);
       return json({ ok: true });

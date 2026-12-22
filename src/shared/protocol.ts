@@ -53,13 +53,17 @@ export interface BuildState {
   message?: string;
 }
 
-export const TEMPLATES = ['ja-lualatex', 'ja-uplatex', 'en-pdflatex', 'blank'] as const;
+export const TEMPLATES = ['ja-lualatex', 'ja-uplatex', 'en-pdflatex', 'ja-report', 'ja-beamer', 'en-beamer', 'en-letter', 'blank'] as const;
 export type TemplateId = (typeof TEMPLATES)[number];
 
 export const TEMPLATE_LABELS: Record<TemplateId, string> = {
   'ja-lualatex': '日本語 (LuaLaTeX)',
   'ja-uplatex': '日本語 (upLaTeX)',
   'en-pdflatex': 'English (pdfLaTeX)',
+  'ja-report': '日本語レポート・論文 (章立て)',
+  'ja-beamer': '日本語スライド (Beamer)',
+  'en-beamer': 'Slides (Beamer)',
+  'en-letter': 'Letter',
   blank: '空のプロジェクト',
 };
 

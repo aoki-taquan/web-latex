@@ -135,7 +135,11 @@ export class ProjectRoom extends DurableObject<Env> {
     const owner = this.owner;
     // Projects from before ownership existed stay open to everyone who has the link.
     if (!owner) return 'edit';
-    if (who.id === owner.id) return 'owner';
+    // After a transfer the new owner is known by e-mail until their first visit.
+    if (owner.id ? who.id === owner.id : !!who.email && who.email.toLowerCase() === owner.email) {
+      if (!owner.id && who.id) this.kvSet('owner', JSON.stringify({ id: who.id, email: owner.email, name: who.name } satisfies Owner));
+      return 'owner';
+    }
     const sharing = this.sharing;
     const member = who.email ? sharing.members[who.email.toLowerCase()] : undefined;
     const link = sharing.link === 'none' ? null : sharing.link;
@@ -195,6 +199,27 @@ export class ProjectRoom extends DurableObject<Env> {
       return false;
     };
     for (let waited = 0; behind() && waited < 15_000; waited += 50) await new Promise((r) => setTimeout(r, 50));
+  }
+
+  /** Hand the project to someone else; the previous owner stays on as an editor. */
+  private async transferOwnership(request: Request, from: Caller): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as { email?: unknown } | null;
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+$/.test(email)) return json({ error: 'メールアドレスの形式が正しくありません' }, 400);
+    if (email === from.email.toLowerCase()) return json({ error: 'すでにあなたがオーナーです' }, 400);
+    const sharing = this.sharing;
+    const members = { ...sharing.members };
+    delete members[email];
+    if (from.email) members[from.email.toLowerCase()] = 'edit';
+    this.kvSet('owner', JSON.stringify({ id: '', email, name: email } satisfies Owner));
+    this.kvSet('sharing', JSON.stringify({ link: sharing.link, members } satisfies Sharing));
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = ws.deserializeAttachment() as SocketState | null;
+      const role = state ? this.roleOf(state.who) : null;
+      if (state && role) ws.serializeAttachment({ ...state, role });
+    }
+    this.doc.transact(() => this.doc.getMap(Y_SETTINGS).set('sharingVersion', Date.now()), 'server');
+    return json({ ok: true });
   }
 
   /** Remove the project for good: document, files, history, PDF, and its sandbox. */
@@ -437,6 +462,9 @@ export class ProjectRoom extends DurableObject<Env> {
     if (rest === '/share' && request.method === 'GET') return this.shareInfo(role === 'owner');
     if (rest === '/share' && request.method === 'PUT') {
       return role === 'owner' ? this.updateSharing(request) : json({ error: 'オーナーだけが変更できます' }, 403);
+    }
+    if (rest === '/owner' && request.method === 'PUT') {
+      return role === 'owner' ? this.transferOwnership(request, who) : json({ error: 'オーナーだけが変更できます' }, 403);
     }
     if (rest === '/' && request.method === 'DELETE') {
       return role === 'owner' ? this.deleteProject() : json({ error: 'オーナーだけが削除できます' }, 403);
