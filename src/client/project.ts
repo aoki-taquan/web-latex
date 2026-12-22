@@ -1299,9 +1299,23 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     showOutputTab('pdf');
     renderBuild();
 
-    const onEntries = () => {
-      if (selected && !exists(selected)) select(null);
-      else if (selected && files.get(selected) && files.get(selected) !== editor.openText) select(selected);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- shared by the text and asset maps
+    const onEntries = (event: Y.YMapEvent<any>) => {
+      if (selected && !exists(selected)) {
+        const gone = selected;
+        // Someone else renamed or moved what we have open: follow it. A move shows up as one
+        // entry removed and another added in the same change.
+        const added = [...event.changes.keys].filter(([, change]) => change.action === 'add').map(([key]) => key);
+        const base = gone.split('/').pop();
+        const moved = added.find((key) => key.split('/').pop() === base) ?? (added.length === 1 ? added[0] : null);
+        if (!event.transaction.local && moved && exists(moved)) {
+          select(moved);
+          toast(`「${gone}」は「${moved}」に移動されました`);
+        } else {
+          select(exists(mainFile()) ? mainFile() : null);
+          if (!event.transaction.local) toast(`開いていた「${gone}」は削除されました`);
+        }
+      } else if (selected && files.get(selected) && files.get(selected) !== editor.openText) select(selected);
       else renderTree();
     };
     files.observe(onEntries);
