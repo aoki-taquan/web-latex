@@ -243,7 +243,7 @@ export class Editor {
     const prefs = loadPrefs();
     return [
       prefs.wrap ? EditorView.lineWrapping : [],
-      EditorView.contentAttributes.of({ 'aria-label': 'ソースコード', spellcheck: String(prefs.spellcheck) }),
+      EditorView.contentAttributes.of({ 'aria-label': 'ソースコード', tabindex: '0', spellcheck: String(prefs.spellcheck) }),
     ];
   }
 
