@@ -27,6 +27,7 @@ import { openShare } from './share';
 import { loadPrefs, openPrefs, setPref } from './prefs';
 import { createReview } from './review';
 import { openSymbols } from './symbols';
+import { openInsertMenu } from './insert';
 import { setImageResolver } from './visual';
 import { putHandoff, takeHandoff } from './handoff';
 import { countWords } from './wordcount';
@@ -214,11 +215,27 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   };
   const boldBtn = h('button', { class: 'btn icon small write', title: '太字 (Ctrl/⌘ + B)', 'aria-label': '太字', style: 'font-weight:800', onclick: () => editor.wrap('textbf') }, 'B');
   const italicBtn = h('button', { class: 'btn icon small write', title: '斜体 (Ctrl/⌘ + I)', 'aria-label': '斜体', style: 'font-style:italic;font-family:Georgia,serif', onclick: () => editor.wrap('textit') }, 'I');
+  const insertBtn = h('button', { class: 'btn small write', title: '表・図・箇条書き・参照などを挿入', 'aria-haspopup': 'menu' }, '挿入 ▾');
   const symbolBtn = h('button', { class: 'btn icon small write', title: '記号を挿入', 'aria-label': '記号を挿入' }, 'Ω');
   const commentBtn = h('button', { class: 'btn small write', title: '選択した部分にコメント (Ctrl/⌘ + Alt + M)' }, 'コメント');
   const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
-  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, trackingEl, visualBtn, boldBtn, italicBtn, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
+  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, trackingEl, visualBtn, boldBtn, italicBtn, insertBtn, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
   trackingEl.onclick = () => review.toggle(true, 'changes');
+  const scanFiles = (pattern: RegExp, only: RegExp): string[] => {
+    const found = new Set<string>();
+    files.forEach((text, path) => {
+      if (!only.test(path)) return;
+      for (const m of text.toString().matchAll(pattern)) found.add(m[1].trim());
+    });
+    return [...found].sort();
+  };
+  insertBtn.onclick = () =>
+    openInsertMenu(insertBtn, {
+      insert: (text) => editor.insert(text),
+      images: () => [...assets.keys()].filter((p) => /\.(png|jpe?g|pdf|eps|svg)$/i.test(p)).sort(),
+      labels: () => scanFiles(/\\label\{([^}]+)\}/g, /\.tex$/i),
+      citations: () => scanFiles(/@\w+\s*\{\s*([^,\s]+)\s*,/g, /\.bib$/i),
+    });
   symbolBtn.onclick = () => openSymbols((command) => editor.insert(command));
   commentBtn.onclick = () => void addComment();
 

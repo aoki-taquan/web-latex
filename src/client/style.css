@@ -2043,3 +2043,25 @@ kbd {
   font-weight: 400;
   cursor: inherit;
 }
+
+.table-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 24px);
+  gap: 3px;
+  margin: 8px 0;
+}
+
+.table-cell {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--surface);
+  padding: 0;
+  cursor: pointer;
+}
+
+.table-cell.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
