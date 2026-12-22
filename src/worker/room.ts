@@ -29,6 +29,8 @@ const CHUNK = 3 * 256 * 1024;
 const MAX_BLOB_BYTES = 95 * 1024 * 1024;
 const COMPACT_AFTER_UPDATES = 300;
 const PDF_BLOB = '__pdf';
+const MAX_HISTORY = 200;
+const MAX_HISTORY_FILE_CHARS = 500_000;
 const BLOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 interface SocketState {
@@ -64,6 +66,8 @@ export class ProjectRoom extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS updates (grp INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (grp, idx));
       CREATE TABLE IF NOT EXISTS blobs (id TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, idx));
       CREATE TABLE IF NOT EXISTS blob_meta (id TEXT PRIMARY KEY, size INTEGER NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, digest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS history_files (hid INTEGER NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY (hid, path));
     `);
     this.loadDoc();
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -196,6 +200,51 @@ export class ProjectRoom extends DurableObject<Env> {
     for (const { id } of stale) if (!live.has(id)) this.deleteBlob(id);
   }
 
+  // --------------------------------------------------------------- history
+
+  /**
+   * Keep a readable copy of every text file, so work can be recovered after a bad edit or a
+   * deletion. Taken at natural checkpoints (each compile, the last person leaving) and only
+   * when something changed since the previous one.
+   */
+  private async snapshot(by: string): Promise<void> {
+    const entries: [string, string][] = [];
+    for (const [path, text] of this.doc.getMap<Y.Text>(Y_FILES)) {
+      if (!(text instanceof Y.Text)) continue;
+      const content = text.toString();
+      if (content.length <= MAX_HISTORY_FILE_CHARS) entries.push([path, content]);
+    }
+    entries.sort(([a], [b]) => (a < b ? -1 : 1));
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(entries)));
+    const digest = toBase64(new Uint8Array(hash));
+    const last = this.sql.exec<{ digest: string }>('SELECT digest FROM history ORDER BY id DESC LIMIT 1').toArray()[0];
+    if (last?.digest === digest) return;
+    const hid = this.sql
+      .exec<{ id: number }>('INSERT INTO history (at, by, digest) VALUES (?, ?, ?) RETURNING id', Date.now(), by, digest)
+      .one().id;
+    for (const [path, content] of entries) {
+      this.sql.exec('INSERT INTO history_files (hid, path, content) VALUES (?, ?, ?)', hid, path, content);
+    }
+    const cutoff = this.sql.exec<{ id: number }>('SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?', MAX_HISTORY).toArray()[0];
+    if (cutoff) {
+      this.sql.exec('DELETE FROM history_files WHERE hid <= ?', cutoff.id);
+      this.sql.exec('DELETE FROM history WHERE id <= ?', cutoff.id);
+    }
+  }
+
+  private historyList(): Response {
+    const rows = this.sql.exec<{ id: number; at: number; by: string }>('SELECT id, at, by FROM history ORDER BY id DESC').toArray();
+    return json({ snapshots: rows });
+  }
+
+  private historyGet(id: number): Response {
+    const files: Record<string, string> = {};
+    for (const row of this.sql.exec<{ path: string; content: string }>('SELECT path, content FROM history_files WHERE hid = ?', id)) {
+      files[row.path] = row.content;
+    }
+    return json({ files });
+  }
+
   // ------------------------------------------------------------------- RPC
 
   /** Called once by the worker when a project is created. */
@@ -229,6 +278,10 @@ export class ProjectRoom extends DurableObject<Env> {
       return json({ id: this.projectId, name: this.doc.getMap(Y_SETTINGS).get('name') ?? '' });
     }
     if (rest === '/compile' && request.method === 'POST') return this.handleCompile(request);
+    if (rest === '/history' && request.method === 'GET') return this.historyList();
+    const snap = rest.match(/^\/history\/(\d+)$/);
+    if (snap && request.method === 'GET') return this.historyGet(Number(snap[1]));
+    if (rest === '/synctex' && request.method === 'POST') return this.handleSynctex(request);
     if (rest === '/pdf' && request.method === 'GET') {
       return this.blobResponse(PDF_BLOB, 'application/pdf', { 'content-disposition': 'inline; filename="output.pdf"' });
     }
@@ -363,7 +416,10 @@ export class ProjectRoom extends DurableObject<Env> {
       encoding.writeVarUint8Array(enc, encoding.toUint8Array(update));
       this.broadcast(encoding.toUint8Array(enc), ws);
     }
-    if (this.ctx.getWebSockets().filter((s) => s !== ws).length === 0) this.compact();
+    if (this.ctx.getWebSockets().filter((s) => s !== ws).length === 0) {
+      this.compact();
+      this.ctx.waitUntil(this.snapshot(''));
+    }
   }
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
@@ -401,13 +457,17 @@ export class ProjectRoom extends DurableObject<Env> {
 
     try {
       this.collectGarbage();
+      await this.snapshot(by);
       const result = await this.runCompiler(Boolean(body.clean));
-      if (result.pdfBase64) this.putBlob(PDF_BLOB, fromBase64(result.pdfBase64));
+      if (result.pdfBase64) {
+        this.putBlob(PDF_BLOB, fromBase64(result.pdfBase64));
+      }
       this.kvSet('log', result.log ?? '');
       this.kvSet('output', result.output ?? '');
       this.setBuild({
         status: result.ok ? 'success' : 'error',
         version: version + 1,
+        ...(result.pdfBase64 ? { pdfVersion: version + 1 } : {}),
         finishedAt: Date.now(),
         durationMs: Date.now() - startedAt,
         hasPdf: this.blobSize(PDF_BLOB) !== null,
@@ -429,6 +489,32 @@ export class ProjectRoom extends DurableObject<Env> {
       this.compiling = false;
     }
     return json(build.toJSON());
+  }
+
+  /** PDF <-> source lookups. Only answered while the sandbox still holds the last build. */
+  private async handleSynctex(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const main = normalizePath(String(this.doc.getMap(Y_SETTINGS).get('mainFile') ?? 'main.tex')) ?? 'main.tex';
+    const init: RequestInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, main }),
+    };
+    try {
+      let response: Response;
+      if (this.env.COMPILER_URL) {
+        response = await fetch(new URL('/synctex', this.env.COMPILER_URL), init);
+      } else {
+        const compiler = getContainer(this.env.COMPILER, this.projectId!);
+        // Never wake a sleeping sandbox for this: it would boot with an empty build directory.
+        if (!(await compiler.isAwake())) return json({ result: null, asleep: true });
+        response = await compiler.fetch(new Request('http://compiler/synctex', init));
+      }
+      if (!response.ok) return json({ result: null });
+      return json(await response.json());
+    } catch {
+      return json({ result: null });
+    }
   }
 
   /** The request body is generated lazily so big projects are never held in memory at once. */

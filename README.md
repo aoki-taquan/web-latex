@@ -2,13 +2,16 @@
 
 Cloudflare Containers を活用した、ブラウザで動く LaTeX 共同編集環境（Overleaf 風）。
 
-- **リアルタイム共同編集** — URL を共有するだけ。相手のカーソルと選択範囲が見えます（Yjs / CRDT）
-- **Cloudflare Access でサインイン** — 表示名も Access から取得
+- **リアルタイム共同編集** — URL を共有するだけ。相手のカーソル、誰がどのファイルを開いているかが見え、アバターをクリックするとその人の位置へ移動します（Yjs / CRDT）
+- **Cloudflare Access でサインイン** — 表示名も Access から取得。プロジェクト一覧はユーザーごとにサーバー側で保持
 - **制限の緩い LaTeX** — TeX Live フル、`-shell-escape` 有効、コンテナからのネットワークアクセス可、タイムアウト 5 分（変更可）
 - **エンジン** — pdfLaTeX / LuaLaTeX / XeLaTeX / upLaTeX / pLaTeX（dvipdfmx）/ プロジェクトの `latexmkrc` に従う
 - **latexmk** による自動再実行（BibTeX / Biber / 索引など）と差分ビルド
-- ファイルツリー、画像などバイナリのアップロード、ZIP インポート / エクスポート
-- PDF プレビュー（pdf.js）、ログからエラー行へジャンプ、自動コンパイル
+- **PDF ⇄ ソースの相互ジャンプ（SyncTeX）** — PDF をダブルクリックで該当行へ、`Ctrl/⌘ + J` でカーソル位置を PDF に表示
+- **エディタ** — `\cite` / `\ref` / ファイル名 / パッケージ名の補完、`\begin` の自動クローズ、エラー行のマーカーと日本語のヒント、画像の貼り付け・ドロップで自動アップロード、アウトライン、`Ctrl/⌘ + P` でファイルを開く
+- **履歴** — コンパイル時などに自動でスナップショットを保存。差分を見てファイル単位で復元
+- ファイルツリー（ドラッグで移動）、画像などバイナリのアップロード、ZIP インポート / エクスポート
+- PDF プレビュー（pdf.js、テキスト選択可）、自動コンパイル、保存状態・オフライン表示
 - ライト / ダークテーマ、モバイル表示
 
 ## 構成
@@ -27,6 +30,7 @@ Cloudflare Containers を活用した、ブラウザで動く LaTeX 共同編集
 | `src/worker/access.ts` | Cloudflare Access の JWT 検証とユーザー名の取得 |
 | `src/worker/room.ts` | `ProjectRoom`: 共同編集の同期・永続化・コンパイル制御 |
 | `src/worker/compiler.ts` | `LatexCompiler`: コンテナのライフサイクル |
+| `src/worker/directory.ts` | `UserDirectory`: ユーザーごとのプロジェクト一覧 |
 | `container/` | コンテナイメージ（`Dockerfile`）とコンパイルサーバー（`server/server.mjs`） |
 | `src/client/` | フロントエンド（Vite + TypeScript、フレームワークなし） |
 | `src/shared/protocol.ts` | Worker とブラウザで共有する定義 |
@@ -79,7 +83,7 @@ npm run deploy
 
 表示名（カーソル、アバター、「◯◯ がコンパイル中」）は Access から取得します。ID プロバイダーが返す名前（Access の `get-identity`）を使い、無ければメールアドレスの `@` より前になります。ユーザーが自分で名前を変えることはできません。
 
-Access を通った人のうち、プロジェクトの URL（`/p/<ランダムな ID>`）を知っている人がそのプロジェクトを編集できます。プロジェクト単位の権限や閲覧専用リンクはありません。「最近開いたプロジェクト」はブラウザの localStorage に保存されます。
+Access を通った人のうち、プロジェクトの URL（`/p/<ランダムな ID>`）を知っている人がそのプロジェクトを編集できます。プロジェクト単位の権限や閲覧専用リンクはありません。開いたプロジェクトはユーザーごとの一覧（ホーム画面）に追加され、どの端末からでも同じ一覧が見えます。
 
 ## 開発
 

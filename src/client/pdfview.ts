@@ -6,6 +6,13 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 3];
 
+/** A position on a page in PDF points, measured from the top-left corner. */
+export interface PdfPoint {
+  page: number;
+  x: number;
+  y: number;
+}
+
 /** Continuous-scroll PDF viewer. Pages are rendered lazily as they come into view. */
 export class PdfView {
   readonly pages = h('div', { class: 'pdf-pages' });
@@ -16,7 +23,11 @@ export class PdfView {
   private generation = 0;
   private resizeTimer = 0;
   private lastWidth = 0;
+  private currentPage = 1;
   onZoomChange: (label: string) => void = () => {};
+  onPageChange: (page: number, total: number) => void = () => {};
+  /** Double-click on the page: jump to the source that produced this spot. */
+  onLocate: (point: PdfPoint) => void = () => {};
 
   constructor(private container: HTMLElement) {
     container.append(this.pages);
@@ -27,10 +38,22 @@ export class PdfView {
       { root: container, rootMargin: '600px 0px' },
     );
     new ResizeObserver(() => {
-      if (Math.abs(container.clientWidth - this.lastWidth) < 8) return;
+      if (container.clientWidth === 0 || Math.abs(container.clientWidth - this.lastWidth) < 8) return;
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => void this.layout(), 150);
     }).observe(container);
+    container.addEventListener('scroll', () => this.updateCurrentPage(), { passive: true });
+    this.pages.addEventListener('dblclick', (event) => {
+      const holder = (event.target as Element).closest<HTMLElement>('.pdf-page');
+      if (!holder) return;
+      const rect = holder.getBoundingClientRect();
+      const scale = Number(holder.dataset.scale);
+      this.onLocate({
+        page: Number(holder.dataset.page),
+        x: (event.clientX - rect.left) / scale,
+        y: (event.clientY - rect.top) / scale,
+      });
+    });
   }
 
   get hasDocument(): boolean {
@@ -59,10 +82,40 @@ export class PdfView {
     void this.layout();
   }
 
+  /** Scroll to a spot (PDF points from the top-left of the page) and point at it briefly. */
+  reveal(target: PdfPoint & { width?: number; height?: number }): void {
+    const holder = this.pages.querySelector<HTMLElement>(`.pdf-page[data-page="${target.page}"]`);
+    if (!holder) return;
+    const scale = Number(holder.dataset.scale);
+    const top = holder.offsetTop + target.y * scale;
+    this.container.scrollTo({ top: Math.max(0, top - this.container.clientHeight / 2), behavior: 'smooth' });
+    this.pages.querySelectorAll('.pdf-marker').forEach((n) => n.remove());
+    const height = Math.max(14, (target.height ?? 0) * scale + 6);
+    const marker = h('div', { class: 'pdf-marker' });
+    // SyncTeX reports the baseline of the box; the marker spans the line above it.
+    marker.style.top = `${target.y * scale - height + 3}px`;
+    marker.style.height = `${height}px`;
+    holder.append(marker);
+    setTimeout(() => marker.remove(), 1800);
+  }
+
+  private updateCurrentPage(): void {
+    const middle = this.container.scrollTop + this.container.clientHeight / 2;
+    let page = 1;
+    for (const holder of this.pages.children as HTMLCollectionOf<HTMLElement>) {
+      if (holder.offsetTop > middle) break;
+      page = Number(holder.dataset.page);
+    }
+    if (page !== this.currentPage || !this.doc) {
+      this.currentPage = page;
+    }
+    this.onPageChange(this.currentPage, this.doc?.numPages ?? 0);
+  }
+
   /** (Re)create page placeholders at the current size, keeping the reading position. */
   private async layout(): Promise<void> {
     const doc = this.doc;
-    if (!doc) return;
+    if (!doc || this.container.clientWidth === 0) return;
     const generation = ++this.generation;
     this.lastWidth = this.container.clientWidth;
     const available = Math.max(200, this.container.clientWidth - 32);
@@ -80,13 +133,25 @@ export class PdfView {
       // Assume uniform page size until the page itself is measured during rendering.
       holder.style.width = Math.floor(base.width * scale) + 'px';
       holder.style.height = Math.floor(base.height * scale) + 'px';
+      holder.style.setProperty('--total-scale-factor', String(scale));
       holders.push(holder);
+    }
+    // Keep the old pixels on screen until the new page is drawn, so a recompile does not flash white.
+    const previous = new Map<string, HTMLCanvasElement>();
+    for (const old of this.pages.querySelectorAll<HTMLElement>('.pdf-page')) {
+      const canvas = old.querySelector('canvas');
+      if (canvas) previous.set(old.dataset.page!, canvas);
+    }
+    for (const holder of holders) {
+      const canvas = previous.get(holder.dataset.page!);
+      if (canvas) holder.append(canvas);
     }
     clear(this.pages);
     this.pages.append(...holders);
     this.container.scrollTop = scrollRatio * this.container.scrollHeight;
     for (const holder of holders) this.observer.observe(holder);
     this.onZoomChange(this.zoom === 1 ? '幅に合わせる' : Math.round(this.zoom * 100) + '%');
+    this.updateCurrentPage();
   }
 
   private async renderPage(holder: HTMLElement): Promise<void> {
@@ -111,7 +176,11 @@ export class PdfView {
         viewport,
         transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
       }).promise;
-      if (generation === this.generation && holder.isConnected) holder.replaceChildren(canvas);
+      if (generation !== this.generation || !holder.isConnected) return;
+      // Invisible text over the pixels makes the page selectable and searchable.
+      const textLayer = h('div', { class: 'textLayer' });
+      holder.replaceChildren(canvas, textLayer);
+      await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textLayer, viewport }).render();
     } catch (err) {
       if (generation === this.generation) console.warn('failed to render page', holder.dataset.page, err);
     }

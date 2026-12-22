@@ -4,6 +4,7 @@ import { TEMPLATES as TEMPLATE_IDS, type TemplateId } from '../shared/protocol';
 
 export { ProjectRoom } from './room';
 export { LatexCompiler } from './compiler';
+export { UserDirectory } from './directory';
 
 const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 /** Header carrying the verified user to the Durable Object; never accepted from the client. */
@@ -15,7 +16,7 @@ function newProjectId(): string {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
@@ -42,6 +43,16 @@ export default {
 
     if (path === '/api/session') return json({ user });
 
+    const directory = env.USERS.get(env.USERS.idFromName(user.id));
+    if (path === '/api/me/projects' && request.method === 'GET') {
+      return json({ projects: await directory.list() });
+    }
+    const mine = path.match(/^\/api\/me\/projects\/([^/]+)$/);
+    if (mine && request.method === 'DELETE') {
+      await directory.remove(mine[1]);
+      return json({ ok: true });
+    }
+
     if (path === '/api/projects' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { name?: string; template?: string };
       const template = (TEMPLATE_IDS as readonly string[]).includes(body.template ?? '')
@@ -50,6 +61,7 @@ export default {
       const name = (typeof body.name === 'string' ? body.name.trim() : '').slice(0, 200) || '無題のプロジェクト';
       const id = newProjectId();
       await env.ROOM.get(env.ROOM.idFromName(id)).init(id, name, template);
+      await directory.touch(id, name);
       return json({ id, name }, 201);
     }
 
@@ -58,7 +70,13 @@ export default {
       if (!ID_RE.test(m[1])) return json({ error: 'not found' }, 404);
       const forwarded = new Request(request);
       forwarded.headers.set(USER_HEADER, encodeURIComponent(user.name));
-      return env.ROOM.get(env.ROOM.idFromName(m[1])).fetch(forwarded);
+      const response = await env.ROOM.get(env.ROOM.idFromName(m[1])).fetch(forwarded);
+      // Opening a project (the client asks for /info first) files it under "my projects".
+      if (m[2] === '/info' && request.method === 'GET' && response.ok) {
+        const info = (await response.clone().json()) as { name?: string };
+        ctx.waitUntil(directory.touch(m[1], info.name ?? ''));
+      }
+      return response;
     }
 
     return json({ error: 'not found' }, 404);

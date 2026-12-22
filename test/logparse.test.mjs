@@ -42,3 +42,18 @@ test('text vs binary detection', () => {
   assert.ok(!isTextPath('figures/a.PNG'));
   assert.ok(!isTextPath('paper.pdf'));
 });
+
+import { hintFor } from '../src/client/logparse.ts';
+import { diffLines } from '../src/client/diff.ts';
+
+test('common errors get a plain-language hint', () => {
+  assert.match(hintFor('Undefined control sequence. \\foo'), /usepackage/);
+  assert.match(hintFor('Missing $ inserted.'), /\$/);
+  assert.equal(hintFor('Something nobody has seen before'), null);
+});
+
+test('line diff keeps unchanged lines and marks the rest', () => {
+  const d = diffLines('a\nb\nc\nd', 'a\nB\nc\nd\ne');
+  assert.deepEqual(d.map((l) => `${l.kind[0]}:${l.text}`), ['s:a', 'o:b', 'n:B', 's:c', 's:d', 'n:e']);
+  assert.deepEqual(diffLines('x', 'x'), [{ kind: 'same', text: 'x' }]);
+});

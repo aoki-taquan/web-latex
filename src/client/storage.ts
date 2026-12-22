@@ -32,24 +32,3 @@ export function colorFor(user: User): string {
   for (const ch of user.id || user.email || user.name) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0;
   return COLORS[hash % COLORS.length];
 }
-
-export interface RecentProject {
-  id: string;
-  name: string;
-  openedAt: number;
-}
-
-export function recentProjects(): RecentProject[] {
-  return store.get<RecentProject[]>('wl:recent', []).sort((a, b) => b.openedAt - a.openedAt);
-}
-
-/** There are no accounts: the list of "my projects" is simply what this browser has opened. */
-export function rememberProject(id: string, name: string): void {
-  const list = recentProjects().filter((p) => p.id !== id);
-  list.unshift({ id, name, openedAt: Date.now() });
-  store.set('wl:recent', list.slice(0, 100));
-}
-
-export function forgetProject(id: string): void {
-  store.set('wl:recent', recentProjects().filter((p) => p.id !== id));
-}

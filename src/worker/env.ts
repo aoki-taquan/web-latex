@@ -1,10 +1,12 @@
 import type { LatexCompiler } from './compiler';
 import type { ProjectRoom } from './room';
+import type { UserDirectory } from './directory';
 
 export interface Env {
   ASSETS: Fetcher;
   ROOM: DurableObjectNamespace<ProjectRoom>;
   COMPILER: DurableObjectNamespace<LatexCompiler>;
+  USERS: DurableObjectNamespace<UserDirectory>;
   /** Upper bound for one compile, seconds. */
   COMPILE_TIMEOUT_SEC?: string;
   /** Dev only: talk to a compile server at this URL instead of starting a container. */

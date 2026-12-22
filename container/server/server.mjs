@@ -4,6 +4,8 @@
 //   GET  /ping     -> health check
 //   POST /compile  -> { files, main, engine, timeoutSec, clean, shellEscape }
 //                     <- { ok, exitCode, timedOut, durationMs, log, output, pdfBase64 }
+//   POST /synctex  -> { main, mode: 'edit', page, x, y }          <- { file, line, column } | null
+//                     { main, mode: 'view', file, line, column }  <- { page, h, v, width, height } | null
 //
 // The project directory is kept between requests so latexmk can do incremental builds.
 
@@ -248,6 +250,45 @@ async function compile(req) {
   };
 }
 
+/** Map between a spot in the PDF and a source line using the .synctex.gz the last compile left. */
+async function synctex(req) {
+  const base = path.basename(String(req.main || 'main.tex')).replace(/\.[^.]+$/, '');
+  const pdf = base + '.pdf';
+  const opts = { cwd: PROJECT_DIR, timeoutMs: 15_000, env: process.env };
+  const field = (text, name) => {
+    const m = text.match(new RegExp(`^${name}:(.*)$`, 'm'));
+    return m ? m[1].trim() : null;
+  };
+  if (req.mode === 'edit') {
+    const spec = `${Number(req.page) || 1}:${Number(req.x) || 0}:${Number(req.y) || 0}:${pdf}`;
+    const { output } = await run('synctex', ['edit', '-o', spec], opts);
+    const input = field(output, 'Input');
+    const line = Number(field(output, 'Line'));
+    if (!input || !line) return null;
+    const file = path.relative(PROJECT_DIR, path.resolve(PROJECT_DIR, input));
+    if (file.startsWith('..')) return null; // a class or package file outside the project
+    return { file, line, column: Math.max(0, Number(field(output, 'Column')) || 0) };
+  }
+  if (req.mode === 'view') {
+    if (!safeJoin(req.file)) return null;
+    // TeX records the main file as "./main.tex" and inputs as typed; try the likely spellings.
+    for (const name of [`./${req.file}`, req.file, path.join(PROJECT_DIR, req.file)]) {
+      const spec = `${Number(req.line) || 1}:${Number(req.column) || 0}:${name}`;
+      const { output } = await run('synctex', ['view', '-i', spec, '-o', pdf], opts);
+      const page = Number(field(output, 'Page'));
+      if (!page) continue;
+      return {
+        page,
+        h: Number(field(output, 'h')) || 0,
+        v: Number(field(output, 'v')) || 0,
+        width: Number(field(output, 'W')) || 0,
+        height: Number(field(output, 'H')) || 0,
+      };
+    }
+  }
+  return null;
+}
+
 // Compiles share one working directory, so run them strictly one after another.
 let queue = Promise.resolve();
 function enqueue(fn) {
@@ -289,6 +330,10 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/compile') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
       return send(res, 200, await enqueue(() => compile(body)));
+    }
+    if (req.method === 'POST' && url.pathname === '/synctex') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      return send(res, 200, { result: await synctex(body) });
     }
     send(res, 404, { error: 'not found' });
   } catch (err) {

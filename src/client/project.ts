@@ -16,9 +16,11 @@ import {
 } from '../shared/protocol';
 import { clear, confirmDialog, downloadBlob, h, promptDialog, showMenu, toast, type MenuItem } from './dom';
 import { Editor } from './editor';
-import { PdfView } from './pdfview';
-import { parseLog, type Problem } from './logparse';
-import { colorFor, rememberProject, store, type User } from './storage';
+import { PdfView, type PdfPoint } from './pdfview';
+import { hintFor, parseLog, type Problem } from './logparse';
+import { openPalette } from './palette';
+import { openHistory } from './history';
+import { colorFor, store, type User } from './storage';
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const STALE_COMPILE_MS = 15 * 60 * 1000;
@@ -60,7 +62,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   // ------------------------------------------------------------- skeleton
   const nameInput = h('input', { class: 'project-name', 'aria-label': 'プロジェクト名', spellcheck: false, maxLength: 200 });
   const usersEl = h('div', { class: 'users' });
-  const connEl = h('span', { class: 'conn', hidden: true }, '再接続中…');
+  const connEl = h('span', { class: 'conn', role: 'status' }, '');
   const engineSelect = h(
     'select',
     { class: 'select', 'aria-label': 'エンジン', title: 'LaTeX エンジン' },
@@ -74,6 +76,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const treeEl = h('div', { class: 'tree', role: 'tree' });
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
   const zipInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true });
+  const outlineList = h('div', { class: 'outline-list' });
+  const outlineEl = h('div', { class: 'outline', hidden: true }, h('div', { class: 'pane-head' }, h('span', { class: 'pane-title' }, 'アウトライン')), outlineList);
   const sidebar = h(
     'aside',
     { class: 'sidebar' },
@@ -85,6 +89,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       h('button', { class: 'btn icon small', title: 'アップロード', 'aria-label': 'アップロード', onclick: () => fileInput.click() }, '⤒'),
     ),
     treeEl,
+    outlineEl,
     fileInput,
     zipInput,
   );
@@ -92,7 +97,9 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const pathEl = h('span', { class: 'pane-title path' }, '');
   const editorHost = h('div', { class: 'editor-host' });
   const previewHost = h('div', { class: 'preview-host', hidden: true });
-  const editorPane = h('section', { class: 'editor-pane' }, h('div', { class: 'pane-head' }, pathEl), editorHost, previewHost);
+  const presenceEl = h('span', { class: 'presence' });
+  const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
+  const editorPane = h('section', { class: 'editor-pane' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, showInPdfBtn), editorHost, previewHost);
 
   const pdfTab = h('button', { class: 'tab active' }, 'PDF');
   const logTab = h('button', { class: 'tab' }, 'ログ');
@@ -101,7 +108,9 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const zoomOut = h('button', { class: 'btn icon small', 'aria-label': '縮小', title: '縮小' }, '−');
   const zoomIn = h('button', { class: 'btn icon small', 'aria-label': '拡大', title: '拡大' }, '＋');
   const pdfDownload = h('a', { class: 'btn icon small', title: 'PDF をダウンロード', 'aria-label': 'PDF をダウンロード', href: `${api}/pdf` }, '⤓');
-  const pdfTools = h('div', { class: 'pdf-tools' }, zoomOut, zoomLabel, zoomIn, pdfDownload);
+  const pageLabel = h('span', { class: 'page-label muted' });
+  const pdfTools = h('div', { class: 'pdf-tools' }, pageLabel, zoomOut, zoomLabel, zoomIn, pdfDownload);
+  const staleEl = h('div', { class: 'stale', hidden: true, role: 'status' });
   const pdfHost = h('div', { class: 'pdf-host' });
   const pdfEmpty = h('div', { class: 'empty' }, 'まだ PDF がありません。「コンパイル」を押してください。');
   const logHost = h('div', { class: 'log-host', hidden: true });
@@ -109,6 +118,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     'section',
     { class: 'output-pane' },
     h('div', { class: 'pane-head' }, h('div', { class: 'tabs' }, pdfTab, logTab), statusEl, pdfTools),
+    staleEl,
     pdfHost,
     pdfEmpty,
     logHost,
@@ -180,9 +190,87 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   drag(splitB, (x, total) => (sizes.output = Math.max(15, Math.min(75, ((total - x) / total) * 100))));
 
   // --------------------------------------------------------------- editor
-  const editor = new Editor(editorHost, awareness, { onCompile: () => void compile() });
+  const scan = (pattern: RegExp, only?: RegExp): string[] => {
+    const found = new Set<string>();
+    for (const [path, text] of files) {
+      if (only && !only.test(path)) continue;
+      for (const m of text.toString().matchAll(pattern)) found.add(m[1]);
+    }
+    return [...found].sort();
+  };
+  const editor = new Editor(editorHost, awareness, {
+    onCompile: () => void compile(),
+    onShowInPdf: () => void showInPdf(),
+    labels: () => scan(/\\label\{([^{}]+)\}/g, /\.(tex|ltx)$/i),
+    citations: () => {
+      const out: { key: string; detail?: string }[] = [];
+      for (const [path, text] of files) {
+        const source = text.toString();
+        if (/\.bib$/i.test(path)) {
+          for (const m of source.matchAll(/@(\w+)\s*\{\s*([^,\s{}]+)\s*,([^@]*)/g)) {
+            if (/^(comment|string|preamble)$/i.test(m[1])) continue;
+            const title = m[3].match(/\btitle\s*=\s*[{"](.*?)[}"]\s*,?\s*$/im)?.[1];
+            const author = m[3].match(/\bauthor\s*=\s*[{"](.*?)[}"]\s*,?\s*$/im)?.[1];
+            const clean = (v?: string) => v?.replace(/\\([a-zA-Z]+)/g, '$1').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+            out.push({ key: m[2], detail: [clean(author)?.split(/ and |,/)[0], clean(title)].filter(Boolean).join(' — ').slice(0, 70) });
+          }
+        } else if (/\.(tex|ltx)$/i.test(path)) {
+          for (const m of source.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^{}]+)\}/g)) out.push({ key: m[1] });
+        }
+      }
+      return out;
+    },
+    textFiles: () => [...files.keys()].sort(),
+    assetFiles: () => [...assets.keys()].sort(),
+    onImage: async (file) => {
+      const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
+      const pasted = !file.name || /^image\.\w+$/.test(file.name);
+      let name = pasted ? `pasted-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.${ext}` : file.name;
+      const dir = allPaths().some((p) => p.startsWith('figures/')) || pasted ? 'figures/' : dirOf(selected);
+      for (let n = 2; exists(dir + name); n++) name = name.replace(/(-\d+)?(\.\w+)$/, `-${n}$2`);
+      return addFile(dir + name, new Uint8Array(await file.arrayBuffer()));
+    },
+  });
   const pdf = new PdfView(pdfHost);
   pdf.onZoomChange = (label) => (zoomLabel.textContent = label);
+  pdf.onPageChange = (page, total) => (pageLabel.textContent = total > 1 ? `${page} / ${total}` : '');
+  pdf.onLocate = (point) => void locateSource(point);
+  showInPdfBtn.onclick = () => void showInPdf();
+
+  // ------------------------------------------------------------- SyncTeX
+  async function synctex(body: Record<string, unknown>): Promise<Record<string, number | string> | null> {
+    try {
+      const res = await fetch(`${api}/synctex`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const data = (await res.json()) as { result: Record<string, number | string> | null; asleep?: boolean };
+      if (!data.result) toast(data.asleep ? '位置情報が古くなっています。もう一度コンパイルしてからお試しください。' : '対応する位置が見つかりませんでした');
+      return data.result;
+    } catch {
+      toast('サーバーに接続できませんでした', 'error');
+      return null;
+    }
+  }
+
+  /** PDF -> source: double-click in the PDF. */
+  async function locateSource(point: PdfPoint): Promise<void> {
+    const hit = await synctex({ mode: 'edit', ...point });
+    if (!hit) return;
+    const target = normalizePath(String(hit.file));
+    if (!target || !files.has(target)) return toast(`${hit.file} はこのプロジェクトのファイルではありません`);
+    select(target);
+    editor.gotoLine(Number(hit.line), Number(hit.column));
+    setView('editor');
+  }
+
+  /** Source -> PDF: where the cursor line ended up on the page. */
+  async function showInPdf(): Promise<void> {
+    if (!selected || !files.has(selected)) return;
+    if (!pdf.hasDocument) return toast('先にコンパイルしてください');
+    const hit = await synctex({ mode: 'view', file: selected, ...editor.cursor() });
+    if (!hit) return;
+    showOutputTab('pdf');
+    setView('output');
+    pdf.reveal({ page: Number(hit.page), x: Number(hit.h), y: Number(hit.v), height: Number(hit.height) });
+  }
   zoomOut.onclick = () => pdf.setZoom(-1);
   zoomIn.onclick = () => pdf.setZoom(1);
   zoomLabel.onclick = () => pdf.setZoom(0);
@@ -223,7 +311,96 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
         previewHost.append(h('p', { class: 'muted' }, '左のファイル一覧からファイルを選択してください。'));
       }
     }
+    awareness.setLocalStateField('file', path);
+    showInPdfBtn.hidden = !text;
+    applyProblems();
+    watchOutline(text ?? null);
     renderTree();
+    renderPresence();
+  }
+
+  /** Errors and warnings of the last compile, drawn on the lines of the open file. */
+  function applyProblems(): void {
+    if (!selected || !files.has(selected)) return;
+    editor.setProblems(
+      problems
+        .filter((p) => p.line !== undefined && p.file !== undefined && normalizePath(p.file) === selected)
+        .map((p) => ({ line: p.line!, level: p.level, message: [p.message, hintFor(p.message)].filter(Boolean).join('\n') })),
+    );
+  }
+
+  // -------------------------------------------------------------- outline
+  let outlineText: Y.Text | null = null;
+  let outlineTimer = 0;
+  const outlineObserver = () => {
+    clearTimeout(outlineTimer);
+    outlineTimer = window.setTimeout(renderOutline, 400);
+  };
+  function watchOutline(text: Y.Text | null): void {
+    if (outlineText === text) return;
+    outlineText?.unobserve(outlineObserver);
+    outlineText = text;
+    outlineText?.observe(outlineObserver);
+    renderOutline();
+  }
+  function renderOutline(): void {
+    clear(outlineList);
+    const levels: Record<string, number> = { part: 0, chapter: 0, section: 1, subsection: 2, subsubsection: 3 };
+    const lines = outlineText ? outlineText.toString().split('\n') : [];
+    lines.forEach((line, i) => {
+      const m = line.match(/^\s*\\(part|chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{(.*)\}?/);
+      if (!m) return;
+      const title = m[2].replace(/\}[^}]*$/, '').replace(/\\[a-zA-Z]+\{([^{}]*)\}/g, '$1').trim() || '(無題)';
+      outlineList.append(
+        h('button', {
+          class: 'outline-item',
+          style: `padding-left:${12 + levels[m[1]] * 12}px`,
+          title,
+          onclick: () => {
+            editor.gotoLine(i + 1);
+            setView('editor');
+          },
+        }, title),
+      );
+    });
+    outlineEl.hidden = outlineList.childElementCount === 0;
+  }
+
+  // ------------------------------------------------------------- presence
+  interface Peer {
+    clientId: number;
+    name: string;
+    color: string;
+    file: string | null;
+    cursor: unknown;
+  }
+  function peers(): Peer[] {
+    const out: Peer[] = [];
+    for (const [clientId, state] of awareness.getStates()) {
+      if (!state.user || clientId === doc.clientID) continue;
+      out.push({ clientId, name: state.user.name, color: state.user.color, file: state.file ?? null, cursor: state.cursor?.head ?? null });
+    }
+    return out;
+  }
+  function follow(peer: Peer): void {
+    if (!peer.file || !files.has(peer.file)) return toast(`${peer.name} はファイルを開いていません`);
+    select(peer.file);
+    setView('editor');
+    const text = files.get(peer.file)!;
+    const pos = peer.cursor ? Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(peer.cursor), doc) : null;
+    if (pos && pos.type === text) editor.gotoIndex(pos.index);
+  }
+  let presenceKey = '';
+  function renderPresence(): void {
+    const all = peers();
+    const here = all.filter((p) => p.file === selected && selected !== null);
+    presenceEl.replaceChildren(...here.map((p) => h('span', { class: 'presence-chip', style: `background:${p.color}`, title: `${p.name} もこのファイルを開いています` }, p.name)));
+    // The tree shows who is where; redraw it only when that actually changed.
+    const key = all.map((p) => `${p.clientId}:${p.file}`).sort().join('|');
+    if (key !== presenceKey) {
+      presenceKey = key;
+      renderTree();
+    }
   }
 
   // ----------------------------------------------------------------- tree
@@ -247,6 +424,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     }
     clear(treeEl);
     const main = mainFile();
+    const others = peers();
     const walk = (node: TreeNode, depth: number) => {
       const children = [...node.children!.values()].sort(
         (a, b) => Number(!!b.children) - Number(!!a.children) || a.name.localeCompare(b.name),
@@ -271,8 +449,33 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
           h('span', { class: 'row-icon' }, isDir ? (isCollapsed ? '▸' : '▾') : fileIcon(child.name)),
           h('span', { class: 'row-name' }, child.name),
           !isDir && child.path === main ? h('span', { class: 'badge', title: 'コンパイルの起点になるファイル' }, 'main') : null,
+          ...others
+            .filter((p) => (isDir && isCollapsed ? p.file?.startsWith(child.path + '/') : p.file === child.path))
+            .slice(0, 4)
+            .map((p) => h('span', { class: 'dot', style: `background:${p.color}`, title: `${p.name} が編集中` })),
           more,
         );
+        row.draggable = true;
+        row.addEventListener('dragstart', (e) => {
+          e.dataTransfer?.setData('application/x-wl-path', child.path);
+          e.dataTransfer!.effectAllowed = 'move';
+        });
+        if (isDir) {
+          row.addEventListener('dragover', (e) => {
+            if (!e.dataTransfer?.types.includes('application/x-wl-path')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            row.classList.add('drop-target');
+          });
+          row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+          row.addEventListener('drop', (e) => {
+            const from = e.dataTransfer?.getData('application/x-wl-path');
+            if (!from) return;
+            e.preventDefault();
+            e.stopPropagation();
+            moveInto(from, child.path + '/');
+          });
+        }
         const activate = () => {
           if (isDir) {
             if (isCollapsed) collapsed.delete(child.path);
@@ -296,6 +499,21 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     };
     walk(rootNode, 0);
     if (treeEl.childElementCount === 0) treeEl.append(h('p', { class: 'muted tree-empty' }, 'ファイルがありません'));
+  }
+
+  /** Drag and drop inside the tree: move a file or a whole folder into `dir` ('' is the root). */
+  function moveInto(from: string, dir: string): void {
+    const name = from.split('/').pop()!;
+    const to = dir + name;
+    if (to === from || dir.startsWith(from + '/')) return;
+    const inside = exists(from) ? [from] : allPaths().filter((p) => p.startsWith(from + '/'));
+    const moves = inside.map((p): [string, string] => [p, to + p.slice(from.length)]);
+    const ignore = new Set(inside);
+    for (const [, target] of moves) {
+      const problem = conflict(target, ignore);
+      if (problem) return toast(problem, 'error');
+    }
+    movePaths(moves);
   }
 
   function fileMenu(path: string): MenuItem[] {
@@ -527,6 +745,15 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     zipInput.value = '';
     if (file) void importZip(file);
   });
+  treeEl.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types.includes('application/x-wl-path')) e.preventDefault();
+  });
+  treeEl.addEventListener('drop', (e) => {
+    const from = e.dataTransfer?.getData('application/x-wl-path');
+    if (!from) return;
+    e.preventDefault();
+    moveInto(from, '');
+  });
   sidebar.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types.includes('Files')) {
       e.preventDefault();
@@ -535,6 +762,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   });
   sidebar.addEventListener('dragleave', () => sidebar.classList.remove('drop'));
   sidebar.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault();
     sidebar.classList.remove('drop');
     const dropped = [...(e.dataTransfer?.files ?? [])];
@@ -544,6 +772,9 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
 
   // -------------------------------------------------------------- compile
   let requesting = false;
+  let requestedAt = 0;
+  let tick = 0;
+  let shownPdfVersion = -1;
   let autoCompile = store.get<boolean>('wl:auto', false);
   let autoTimer = 0;
   let dirty = false;
@@ -564,6 +795,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     }
     dirty = false;
     requesting = true;
+    requestedAt = Date.now();
     renderBuild();
     try {
       const res = await fetch(`${api}/compile`, {
@@ -592,10 +824,29 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     if (errors) logTab.append(h('span', { class: 'count error' }, String(errors)));
     if (warnings) logTab.append(h('span', { class: 'count warning' }, String(warnings)));
     statusEl.dataset.status = compiling ? 'compiling' : (b.status ?? 'idle');
-    if (compiling) statusEl.textContent = b.by && !requesting ? `${b.by} がコンパイル中…` : 'コンパイル中…';
+    if (compiling) {
+      const seconds = Math.max(0, Math.round((Date.now() - (requesting ? requestedAt : (b.startedAt ?? Date.now()))) / 1000));
+      const who = b.by && !requesting && b.by !== user.name ? `${b.by} がコンパイル中…` : 'コンパイル中…';
+      // The sandbox sleeps when idle and takes a while to wake; say so rather than show a bare spinner.
+      statusEl.textContent = `${who} ${seconds} 秒${seconds >= 8 ? '（しばらくぶりのコンパイルは環境の起動に時間がかかります）' : ''}`;
+      if (!tick) tick = window.setInterval(renderBuild, 1000);
+    } else if (tick) {
+      clearInterval(tick);
+      tick = 0;
+    }
+    if (compiling) return;
+    if (b.status === 'success' && warnings) statusEl.textContent = `成功（警告 ${warnings} 件）· ${((b.durationMs ?? 0) / 1000).toFixed(1)} 秒`;
     else if (b.status === 'success') statusEl.textContent = `成功 · ${((b.durationMs ?? 0) / 1000).toFixed(1)} 秒`;
     else if (b.status === 'error') statusEl.textContent = b.message || 'エラー';
     else statusEl.textContent = '';
+    const stale = !compiling && b.status === 'error' && pdf.hasDocument && (b.pdfVersion ?? 0) < (b.version ?? 0);
+    staleEl.hidden = !stale || outputTab !== 'pdf';
+    if (stale) {
+      staleEl.replaceChildren(
+        '最新のコンパイルは失敗しました。表示中の PDF は前回成功したときのものです。',
+        h('button', { class: 'link', onclick: () => showOutputTab('log') }, 'ログを見る'),
+      );
+    }
   }
 
   function showOutputTab(tab: 'pdf' | 'log'): void {
@@ -606,6 +857,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     pdfHost.hidden = tab !== 'pdf' || !pdf.hasDocument;
     pdfEmpty.hidden = tab !== 'pdf' || pdf.hasDocument;
     pdfTools.hidden = tab !== 'pdf';
+    renderBuild();
   }
   pdfTab.onclick = () => showOutputTab('pdf');
   logTab.onclick = () => showOutputTab('log');
@@ -623,7 +875,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
           'li',
           { class: `problem ${p.level}` + (canJump ? ' jump' : ''), tabIndex: canJump ? 0 : undefined },
           h('span', { class: 'problem-level' }, p.level === 'error' ? 'エラー' : '警告'),
-          h('span', { class: 'problem-message' }, p.message),
+          h('span', { class: 'problem-message' }, p.message, hintFor(p.message) ? h('span', { class: 'problem-hint' }, hintFor(p.message)) : null),
           where ? h('span', { class: 'problem-where' }, where) : null,
         );
         if (canJump) {
@@ -642,6 +894,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     if (log) logHost.append(h('h3', { class: 'log-title' }, 'TeX ログ'), h('pre', { class: 'log' }, log));
     if (output) logHost.append(h('h3', { class: 'log-title' }, 'latexmk の出力'), h('pre', { class: 'log' }, output));
     if (!log && !output) logHost.append(h('p', { class: 'muted pad' }, 'ログはまだありません。'));
+    applyProblems();
   }
 
   async function loadOutput(): Promise<void> {
@@ -649,8 +902,11 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     const version = b.version ?? 0;
     if (version === shownVersion || version === 0) return;
     shownVersion = version;
+    // Builds that failed without output leave the stored PDF untouched: no need to download it again.
+    const pdfVersion = b.pdfVersion ?? (b.hasPdf ? version : 0);
+    const needPdf = pdfVersion > 0 && pdfVersion !== shownPdfVersion;
     const [pdfRes, logRes] = await Promise.all([
-      b.hasPdf ? fetch(`${api}/pdf?v=${version}`) : Promise.resolve(null),
+      needPdf ? fetch(`${api}/pdf?v=${pdfVersion}`) : Promise.resolve(null),
       fetch(`${api}/log?v=${version}`),
     ]);
     if (logRes.ok) {
@@ -661,6 +917,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     if (pdfRes?.ok) {
       try {
         await pdf.load(await pdfRes.arrayBuffer());
+        shownPdfVersion = pdfVersion;
         pdfOk = true;
       } catch (err) {
         console.error(err);
@@ -668,7 +925,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       }
     }
     // Stay on the PDF when there is one; jump to the log only when a build left nothing to show.
-    showOutputTab(b.status === 'error' && !pdfOk ? 'log' : outputTab);
+    showOutputTab(b.status === 'error' && !pdfOk && !pdf.hasDocument ? 'log' : outputTab);
     renderBuild();
   }
 
@@ -706,7 +963,79 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     showMenu(projectMenuBtn, [
       { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
       { label: 'ZIP をインポート', action: () => zipInput.click() },
+      { label: '履歴', action: showHistory },
+      { label: 'ファイルをすばやく開く (Ctrl/⌘ + P)', action: quickOpen },
+      { label: 'キーボードショートカット', action: showShortcuts },
     ]);
+
+  function showHistory(): void {
+    void openHistory({
+      api,
+      current: () => new Map([...files].map(([path, text]) => [path, text.toString()])),
+      restore: (path, content) => {
+        const existing = files.get(path);
+        if (existing) {
+          doc.transact(() => {
+            existing.delete(0, existing.length);
+            existing.insert(0, content);
+          });
+          return true;
+        }
+        const problem = conflict(path);
+        if (problem) {
+          toast(problem, 'error');
+          return false;
+        }
+        files.set(path, new Y.Text(content));
+        return true;
+      },
+    });
+  }
+
+  function quickOpen(): void {
+    openPalette(allPaths(), (path) => {
+      select(path, { focus: true });
+      setView('editor');
+    });
+  }
+
+  function showShortcuts(): void {
+    const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+    const rows: [string, string][] = [
+      [`${mod} + S / ${mod} + Enter`, 'コンパイル'],
+      [`${mod} + J`, 'カーソル位置を PDF で表示'],
+      ['PDF をダブルクリック', '対応するソースの行へ移動'],
+      [`${mod} + P`, 'ファイルをすばやく開く'],
+      [`${mod} + F`, '検索と置換'],
+      [`${mod} + B / ${mod} + I`, '太字 / 斜体'],
+      [`${mod} + /`, 'コメントの切り替え'],
+      [`${mod} + Space`, '補完候補を表示'],
+      ['画像を貼り付け / ドロップ', 'アップロードして \\includegraphics を挿入'],
+    ];
+    const dialog = h(
+      'dialog',
+      { class: 'dialog shortcuts' },
+      h('h2', null, 'キーボードショートカット'),
+      h('table', null, ...rows.map(([keys, what]) => h('tr', null, h('td', null, h('kbd', null, keys)), h('td', null, what)))),
+      h('div', { class: 'dialog-actions' }, h('button', { class: 'btn primary', onclick: () => dialog.close() }, '閉じる')),
+    );
+    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('click', (e) => e.target === dialog && dialog.close());
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      quickOpen();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      // Saving is automatic; outside the editor the shortcut still means "compile".
+      if (e.defaultPrevented) return; // the editor already handled it
+      e.preventDefault();
+      void compile();
+    }
+  });
 
   function renderUsers(): void {
     clear(usersEl);
@@ -715,13 +1044,15 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     for (const [clientId, state] of states.slice(0, 8)) {
       const u = state.user as { name: string; color: string };
       const me = clientId === doc.clientID;
+      const where = !me && state.file ? ` — ${state.file} を編集中（クリックで移動）` : '';
       usersEl.append(
         h('button', {
           class: 'avatar' + (me ? ' me' : ''),
           style: `background:${u.color}`,
-          title: me ? `${u.name} (自分)` : u.name,
+          title: me ? `${u.name} (自分)` : u.name + where,
           'aria-label': u.name,
-          tabIndex: -1,
+          tabIndex: me ? -1 : 0,
+          onclick: me ? undefined : () => follow({ clientId, name: u.name, color: u.color, file: state.file ?? null, cursor: state.cursor?.head ?? null }),
         }, [...u.name][0]?.toUpperCase() ?? '?'),
       );
     }
@@ -734,14 +1065,31 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     document.title = name ? `${name} — web-latex` : 'web-latex';
     engineSelect.value = (ENGINES as readonly string[]).includes(settings.get('engine') ?? '') ? (settings.get('engine') as Engine) : 'pdflatex';
     pdfDownload.download = `${safeName(name)}.pdf`;
-    rememberProject(id, name);
   }
 
   // -------------------------------------------------------------- wiring
+  // Edits are saved as they are typed; say so, and say clearly when they are not reaching the server.
+  let online = provider.wsconnected;
+  let savedTimer = 0;
+  const renderConn = (saving = false) => {
+    connEl.dataset.state = online ? 'ok' : 'offline';
+    connEl.textContent = !online ? 'オフライン — 再接続すると自動で同期されます' : saving ? '保存中…' : '保存済み';
+  };
   provider.on('status', ({ status }: { status: string }) => {
-    connEl.hidden = status === 'connected';
+    online = status === 'connected';
+    renderConn();
   });
-  awareness.on('change', renderUsers);
+  doc.on('afterTransaction', (tr: Y.Transaction) => {
+    if (!tr.local || tr.changed.size === 0 || !online) return;
+    renderConn(true);
+    clearTimeout(savedTimer);
+    savedTimer = window.setTimeout(() => renderConn(), 600);
+  });
+  renderConn();
+  awareness.on('change', () => {
+    renderUsers();
+    renderPresence();
+  });
 
   let started = false;
   const start = () => {

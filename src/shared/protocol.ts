@@ -38,6 +38,8 @@ export interface BuildState {
   durationMs?: number;
   by?: string;
   hasPdf?: boolean;
+  /** `version` of the build that produced the stored PDF; older than `version` when the last build failed. */
+  pdfVersion?: number;
   message?: string;
 }
 

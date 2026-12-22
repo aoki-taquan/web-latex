@@ -20,6 +20,11 @@ export class LatexCompiler extends Container<Env> {
     return this.containerFetch(request, 8080);
   }
 
+  /** True when the sandbox is up, i.e. the build directory of the last compile still exists. */
+  async isAwake(): Promise<boolean> {
+    return this.ctx.container?.running ?? false;
+  }
+
   override onError(error: unknown): void {
     console.error('compiler container error', error);
   }

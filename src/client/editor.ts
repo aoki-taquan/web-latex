@@ -1,9 +1,16 @@
 import { basicSetup } from 'codemirror';
-import { EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Decoration, EditorView, keymap, type Command, type DecorationSet } from '@codemirror/view';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { indentWithTab } from '@codemirror/commands';
-import { autocompletion, snippetCompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
+import {
+  autocompletion,
+  snippetCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from '@codemirror/autocomplete';
+import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { tags as t } from '@lezer/highlight';
 import { yCollab } from 'y-codemirror.next';
@@ -23,7 +30,8 @@ const highlight = HighlightStyle.define([
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '14px', backgroundColor: 'var(--surface)', color: 'var(--text)' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
-  '.cm-content': { caretColor: 'var(--text)', padding: '8px 0' },
+  // Room above the first line for a collaborator's name tag.
+  '.cm-content': { caretColor: 'var(--text)', padding: '18px 0 8px' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--text)' },
   '.cm-gutters': { backgroundColor: 'var(--surface)', color: 'var(--muted)', border: 'none' },
   '.cm-activeLine': { backgroundColor: 'var(--line-active)' },
@@ -34,9 +42,29 @@ const theme = EditorView.theme({
   '.cm-panels input, .cm-panels button': { fontSize: '13px' },
   '.cm-tooltip': { backgroundColor: 'var(--panel)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: '6px', overflow: 'hidden' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--accent)', color: '#fff' },
+  '.cm-completionDetail': { opacity: '0.7', fontStyle: 'normal', marginLeft: '1em' },
   '.cm-foldPlaceholder': { backgroundColor: 'var(--panel)', border: '1px solid var(--border)', color: 'var(--muted)' },
   '.cm-ySelectionInfo': { fontFamily: 'var(--sans)', fontSize: '11px', padding: '1px 4px', borderRadius: '3px 3px 3px 0', opacity: '1', top: '-1.5em' },
+  '.cm-diagnostic': { fontFamily: 'var(--sans)', fontSize: '13px', padding: '6px 10px' },
+  '.cm-diagnostic-error': { borderLeftColor: 'var(--danger)' },
+  '.cm-diagnostic-warning': { borderLeftColor: 'var(--warning)' },
+  '.cm-flash-line': { backgroundColor: 'var(--flash) !important' },
   '&.cm-focused': { outline: 'none' },
+});
+
+/** Brief highlight of one line, so the eye finds it after a jump from the PDF, the log or the outline. */
+const flashLine = StateEffect.define<number | null>();
+const flashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    value = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(flashLine)) continue;
+      value = effect.value === null ? Decoration.none : Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(effect.value)]);
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const COMMANDS = [
@@ -52,23 +80,144 @@ const COMMANDS = [
 const ENVIRONMENTS = [
   'document', 'equation', 'equation*', 'align', 'align*', 'itemize', 'enumerate', 'description', 'figure', 'table',
   'tabular', 'center', 'abstract', 'quote', 'verbatim', 'theorem', 'proof', 'lemma', 'definition', 'cases', 'matrix',
-  'pmatrix', 'bmatrix', 'tikzpicture', 'minipage', 'frame', 'thebibliography',
+  'pmatrix', 'bmatrix', 'tikzpicture', 'minipage', 'frame', 'thebibliography', 'gather', 'multline', 'lstlisting',
 ];
-const completions = [
+const PACKAGES = [
+  'amsmath', 'amssymb', 'amsthm', 'mathtools', 'bm', 'graphicx', 'xcolor', 'hyperref', 'cleveref', 'geometry', 'booktabs',
+  'multirow', 'array', 'tabularx', 'longtable', 'caption', 'subcaption', 'float', 'enumitem', 'siunitx', 'tikz',
+  'pgfplots', 'listings', 'minted', 'algorithm', 'algpseudocode', 'biblatex', 'natbib', 'url', 'fontenc', 'inputenc',
+  'babel', 'microtype', 'fancyhdr', 'titlesec', 'setspace', 'parskip', 'luatexja', 'luatexja-fontspec', 'fontspec',
+  'otf', 'pxjahyper', 'physics', 'ascmac', 'comment', 'here', 'wrapfig', 'appendix', 'csquotes',
+];
+
+/** What the editor needs to know about the rest of the project. */
+export interface EditorContext {
+  onCompile: () => void;
+  /** Show where the cursor is in the PDF. */
+  onShowInPdf: () => void;
+  labels: () => string[];
+  citations: () => { key: string; detail?: string }[];
+  textFiles: () => string[];
+  assetFiles: () => string[];
+  /** Store a pasted or dropped image and return its project path. */
+  onImage: (file: File) => Promise<string | null>;
+}
+
+export interface LineProblem {
+  line: number;
+  level: 'error' | 'warning';
+  message: string;
+}
+
+const commandCompletions: Completion[] = [
   ...ENVIRONMENTS.map((env) =>
     snippetCompletion(`\\begin{${env}}\n\t\${}\n\\end{${env}}`, { label: `\\begin{${env}}`, type: 'keyword', boost: 1 }),
   ),
   ...COMMANDS.map((c) => ({ label: '\\' + c, type: 'function' })),
 ];
 
-function latexCompletions(context: CompletionContext): CompletionResult | null {
-  const word = context.matchBefore(/\\[a-zA-Z*{]*/);
-  if (!word || (word.from === word.to && !context.explicit)) return null;
-  return { from: word.from, options: completions, validFor: /^\\[a-zA-Z*{]*$/ };
+/** Complete "\begin{name" into the whole environment, reusing an auto-inserted closing brace. */
+function environmentCompletion(name: string): Completion {
+  return {
+    label: name,
+    type: 'keyword',
+    apply: (view, _completion, from, to) => {
+      const line = view.state.doc.lineAt(from);
+      const indent = line.text.match(/^\s*/)![0];
+      const end = view.state.sliceDoc(to, to + 1) === '}' ? to + 1 : to;
+      const head = `${name}}\n${indent}\t`;
+      view.dispatch({
+        changes: { from, to: end, insert: `${head}\n${indent}\\end{${name}}` },
+        selection: { anchor: from + head.length },
+      });
+    },
+  };
 }
 
-export interface EditorCallbacks {
-  onCompile: () => void;
+function completionSource(ctx: EditorContext) {
+  return (context: CompletionContext): CompletionResult | null => {
+    const line = context.state.doc.lineAt(context.pos);
+    const before = line.text.slice(0, context.pos - line.from);
+
+    // Inside the braces of a command: complete from what the project actually contains.
+    const arg = before.match(/\\([a-zA-Z]+)\*?(?:\[[^\]]*\])*\{([^{}]*)$/);
+    if (arg) {
+      const [, command, value] = arg;
+      const typed = value.slice(value.lastIndexOf(',') + 1).replace(/^\s+/, '');
+      const from = context.pos - typed.length;
+      let options: Completion[] | null = null;
+      if (/cite/i.test(command)) {
+        options = ctx.citations().map((c) => ({ label: c.key, detail: c.detail, type: 'constant' }));
+      } else if (/^(ref|eqref|pageref|autoref|cref|Cref|nameref|vref|labelcref)$/.test(command)) {
+        options = ctx.labels().map((label) => ({ label, type: 'variable' }));
+      } else if (/^(input|include|subfile|subimport)$/.test(command)) {
+        options = ctx.textFiles().filter((p) => /\.(tex|ltx)$/i.test(p)).map((p) => ({ label: p.replace(/\.tex$/i, ''), type: 'text' }));
+      } else if (/^(includegraphics|includesvg|includepdf)$/.test(command)) {
+        options = ctx.assetFiles().filter((p) => /\.(png|jpe?g|pdf|eps|svg)$/i.test(p)).map((p) => ({ label: p, type: 'text' }));
+      } else if (/^(bibliography|addbibresource)$/.test(command)) {
+        const strip = command === 'bibliography';
+        options = ctx.textFiles().filter((p) => /\.bib$/i.test(p)).map((p) => ({ label: strip ? p.replace(/\.bib$/i, '') : p, type: 'text' }));
+      } else if (/^(usepackage|RequirePackage)$/.test(command)) {
+        options = PACKAGES.map((label) => ({ label, type: 'namespace' }));
+      } else if (command === 'begin') {
+        options = ENVIRONMENTS.map(environmentCompletion);
+      } else if (command === 'end') {
+        options = ENVIRONMENTS.map((label) => ({ label, type: 'keyword' }));
+      }
+      if (options) return { from, options, validFor: /^[^{},\s]*$/ };
+    }
+
+    const word = context.matchBefore(/\\[a-zA-Z*{]*/);
+    if (!word || (word.from === word.to && !context.explicit)) return null;
+    return { from: word.from, options: commandCompletions, validFor: /^\\[a-zA-Z*{]*$/ };
+  };
+}
+
+/** Enter right after a hand-typed "\begin{x}" also writes the matching "\end{x}". */
+const closeEnvironment: Command = (view) => {
+  const { state } = view;
+  const range = state.selection.main;
+  if (!range.empty) return false;
+  const line = state.doc.lineAt(range.head);
+  if (line.text.slice(range.head - line.from).trim() !== '') return false;
+  const m = line.text.slice(0, range.head - line.from).match(/^(\s*).*\\begin\{([^{}]+)\}(?:\[[^\]]*\]|\{[^{}]*\})*\s*$/);
+  if (!m) return false;
+  const [, indent, name] = m;
+  if (name === 'document') return false;
+  // Count what follows: if this environment is already closed somewhere below, leave it alone.
+  const rest = state.sliceDoc(line.to, Math.min(state.doc.length, line.to + 20_000));
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const opens = (rest.match(new RegExp(`\\\\begin\\{${escaped}\\}`, 'g')) ?? []).length;
+  const closes = (rest.match(new RegExp(`\\\\end\\{${escaped}\\}`, 'g')) ?? []).length;
+  if (closes > opens) return false;
+  const head = `\n${indent}\t`;
+  view.dispatch({
+    changes: { from: range.head, to: line.to, insert: `${head}\n${indent}\\end{${name}}` },
+    selection: { anchor: range.head + head.length },
+    userEvent: 'input',
+    scrollIntoView: true,
+  });
+  return true;
+};
+
+/** Ctrl/Cmd+B and +I: wrap the selection, or drop an empty command with the cursor inside. */
+function wrapWith(command: string): Command {
+  return (view) => {
+    const open = `\\${command}{`;
+    view.dispatch(
+      view.state.changeByRange((range) => ({
+        changes: [
+          { from: range.from, insert: open },
+          { from: range.to, insert: '}' },
+        ],
+        range: range.empty
+          ? EditorSelection.cursor(range.from + open.length)
+          : EditorSelection.range(range.from + open.length, range.to + open.length),
+      })),
+      { userEvent: 'input', scrollIntoView: true },
+    );
+    return true;
+  };
 }
 
 /** A single CodeMirror view that is re-pointed at whichever Y.Text is currently open. */
@@ -76,9 +225,25 @@ export class Editor {
   readonly view: EditorView;
   private undoManagers = new WeakMap<Y.Text, Y.UndoManager>();
   private current: Y.Text | null = null;
+  private problems: LineProblem[] = [];
+  private flashTimer = 0;
 
-  constructor(parent: HTMLElement, private awareness: Awareness, private callbacks: EditorCallbacks) {
+  constructor(parent: HTMLElement, private awareness: Awareness, private ctx: EditorContext) {
     this.view = new EditorView({ parent, state: EditorState.create({ doc: '' }) });
+  }
+
+  private insertImages(files: File[], pos: number): void {
+    void (async () => {
+      for (const file of files) {
+        const path = await this.ctx.onImage(file);
+        if (!path) continue;
+        const at = Math.min(pos, this.view.state.doc.length);
+        const insert = `\\includegraphics[width=\\linewidth]{${path}}`;
+        this.view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input' });
+        pos = at + insert.length;
+      }
+      this.view.focus();
+    })();
   }
 
   private extensions(text: Y.Text, latex: boolean): Extension[] {
@@ -87,21 +252,57 @@ export class Editor {
       undoManager = new Y.UndoManager(text);
       this.undoManagers.set(text, undoManager);
     }
-    const compile = () => {
-      this.callbacks.onCompile();
+    const run = (fn: () => void): Command => () => {
+      fn();
       return true;
     };
+    const images = (list: FileList | undefined | null) => [...(list ?? [])].filter((f) => f.type.startsWith('image/'));
     return [
-      keymap.of([
-        { key: 'Mod-s', run: compile, preventDefault: true },
-        { key: 'Mod-Enter', run: compile, preventDefault: true },
-        indentWithTab,
-      ]),
+      Prec.high(
+        keymap.of([
+          { key: 'Mod-s', run: run(this.ctx.onCompile), preventDefault: true },
+          { key: 'Mod-Enter', run: run(this.ctx.onCompile), preventDefault: true },
+          { key: 'Mod-j', run: run(this.ctx.onShowInPdf), preventDefault: true },
+          ...(latex
+            ? [
+                { key: 'Mod-b', run: wrapWith('textbf'), preventDefault: true },
+                { key: 'Mod-i', run: wrapWith('textit'), preventDefault: true },
+                { key: 'Enter', run: closeEnvironment },
+              ]
+            : []),
+        ]),
+      ),
+      keymap.of([indentWithTab]),
       basicSetup,
       EditorView.lineWrapping,
       theme,
       syntaxHighlighting(highlight),
-      latex ? [StreamLanguage.define(stex), autocompletion({ override: [latexCompletions] })] : [],
+      lintGutter(),
+      flashField,
+      latex
+        ? [
+            StreamLanguage.define(stex),
+            EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{', '$'] } }]),
+            autocompletion({ override: [completionSource(this.ctx)], activateOnTyping: true }),
+          ]
+        : [],
+      EditorView.domEventHandlers({
+        paste: (event, view) => {
+          const files = images(event.clipboardData?.files);
+          if (files.length === 0) return false;
+          event.preventDefault();
+          this.insertImages(files, view.state.selection.main.head);
+          return true;
+        },
+        drop: (event, view) => {
+          const files = images(event.dataTransfer?.files);
+          if (files.length === 0) return false;
+          event.preventDefault();
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head;
+          this.insertImages(files, pos);
+          return true;
+        },
+      }),
       yCollab(text, this.awareness, { undoManager }),
     ];
   }
@@ -109,6 +310,7 @@ export class Editor {
   open(text: Y.Text, path: string): void {
     if (this.current === text) return;
     this.current = text;
+    this.problems = [];
     const latex = /\.(tex|ltx|sty|cls|dtx|ins|def|clo|tikz|pgf|bib)$/i.test(path);
     this.view.setState(EditorState.create({ doc: text.toString(), extensions: this.extensions(text, latex) }));
   }
@@ -123,14 +325,48 @@ export class Editor {
     return this.current;
   }
 
-  gotoLine(line: number): void {
+  /** Mark the lines the last compile complained about in the open file. */
+  setProblems(problems: LineProblem[]): void {
+    this.problems = problems;
+    if (!this.current) return;
     const doc = this.view.state.doc;
-    const info = doc.line(Math.max(1, Math.min(doc.lines, line)));
+    const diagnostics: Diagnostic[] = problems
+      .filter((p) => p.line >= 1 && p.line <= doc.lines)
+      .map((p) => {
+        const line = doc.line(p.line);
+        const indent = line.text.length - line.text.trimStart().length;
+        return { from: Math.min(line.from + indent, line.to), to: line.to, severity: p.level, message: p.message };
+      });
+    this.view.dispatch(setDiagnostics(this.view.state, diagnostics));
+  }
+
+  /** 1-based line and 0-based column of the cursor. */
+  cursor(): { line: number; column: number } {
+    const head = this.view.state.selection.main.head;
+    const line = this.view.state.doc.lineAt(head);
+    return { line: line.number, column: head - line.from };
+  }
+
+  private reveal(pos: number): void {
+    const line = this.view.state.doc.lineAt(pos);
     this.view.dispatch({
-      selection: { anchor: info.from },
-      effects: EditorView.scrollIntoView(info.from, { y: 'center' }),
+      selection: { anchor: pos },
+      effects: [EditorView.scrollIntoView(pos, { y: 'center' }), flashLine.of(line.from)],
     });
     this.view.focus();
+    clearTimeout(this.flashTimer);
+    const view = this.view;
+    this.flashTimer = window.setTimeout(() => view.dispatch({ effects: flashLine.of(null) }), 1200);
+  }
+
+  gotoLine(line: number, column = 0): void {
+    const doc = this.view.state.doc;
+    const info = doc.line(Math.max(1, Math.min(doc.lines, line)));
+    this.reveal(Math.min(info.from + Math.max(0, column), info.to));
+  }
+
+  gotoIndex(index: number): void {
+    this.reveal(Math.max(0, Math.min(this.view.state.doc.length, index)));
   }
 
   focus(): void {

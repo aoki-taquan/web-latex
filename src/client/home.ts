@@ -1,6 +1,6 @@
 import { TEMPLATES, TEMPLATE_LABELS } from '../shared/protocol';
 import { clear, h, toast } from './dom';
-import { forgetProject, recentProjects, type User } from './storage';
+import type { User } from './storage';
 
 export function showHome(root: HTMLElement, navigate: (path: string) => void, user: User): void {
   document.title = 'web-latex';
@@ -15,6 +15,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     createBtn.disabled = true;
+    createBtn.textContent = '作成中…';
     try {
       const res = await fetch('/api/projects', {
         method: 'POST',
@@ -27,21 +28,45 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     } catch {
       toast('プロジェクトを作成できませんでした', 'error');
       createBtn.disabled = false;
+      createBtn.textContent = '新規プロジェクト';
     }
   });
 
+  interface Project {
+    id: string;
+    name: string;
+    openedAt: number;
+  }
+  let projects: Project[] | null = null;
+  const filter = h('input', { type: 'text', class: 'filter', placeholder: 'プロジェクトを検索…', 'aria-label': 'プロジェクトを検索', hidden: true });
   const list = h('ul', { class: 'recent' });
+  const relative = new Intl.RelativeTimeFormat('ja', { numeric: 'auto' });
+  const ago = (time: number): string => {
+    const minutes = Math.round((time - Date.now()) / 60000);
+    if (Math.abs(minutes) < 60) return relative.format(minutes, 'minute');
+    if (Math.abs(minutes) < 60 * 24) return relative.format(Math.round(minutes / 60), 'hour');
+    if (Math.abs(minutes) < 60 * 24 * 30) return relative.format(Math.round(minutes / 60 / 24), 'day');
+    return new Date(time).toLocaleDateString('ja-JP', { dateStyle: 'medium' });
+  };
   const renderList = () => {
     clear(list);
-    const projects = recentProjects();
-    if (projects.length === 0) {
-      list.append(h('li', { class: 'muted recent-empty' }, 'このブラウザで開いたプロジェクトがここに表示されます。'));
+    if (projects === null) {
+      list.append(...[0, 1, 2].map(() => h('li', { class: 'skeleton', 'aria-hidden': 'true' })));
       return;
     }
-    for (const p of projects) {
+    filter.hidden = projects.length < 6;
+    const query = filter.value.trim().toLowerCase();
+    const shown = projects.filter((p) => p.name.toLowerCase().includes(query));
+    if (shown.length === 0) {
+      list.append(
+        h('li', { class: 'muted recent-empty' }, projects.length === 0 ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
+      );
+      return;
+    }
+    for (const p of shown) {
       const link = h('a', { href: `/p/${p.id}`, class: 'recent-link' },
         h('span', { class: 'recent-name' }, p.name || '無題のプロジェクト'),
-        h('span', { class: 'muted recent-date' }, new Date(p.openedAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })),
+        h('span', { class: 'muted recent-date', title: new Date(p.openedAt).toLocaleString('ja-JP') }, ago(p.openedAt)),
       );
       link.addEventListener('click', (e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
@@ -55,15 +80,27 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
             title: '一覧から外す (プロジェクト自体は削除されません)',
             'aria-label': `${p.name} を一覧から外す`,
             onclick: () => {
-              forgetProject(p.id);
+              projects = projects!.filter((x) => x.id !== p.id);
               renderList();
+              void fetch(`/api/me/projects/${p.id}`, { method: 'DELETE' });
             },
           }, '×'),
         ),
       );
     }
   };
+  filter.addEventListener('input', renderList);
   renderList();
+  fetch('/api/me/projects')
+    .then(async (res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      projects = ((await res.json()) as { projects: Project[] }).projects;
+    })
+    .catch(() => {
+      projects = [];
+      toast('プロジェクト一覧を読み込めませんでした', 'error');
+    })
+    .finally(renderList);
 
   root.replaceChildren(
     h('main', { class: 'home' },
@@ -76,7 +113,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
       h('section', { class: 'card' }, h('h2', null, 'プロジェクトを作成'), form),
-      h('section', { class: 'card' }, h('h2', null, '最近開いたプロジェクト'), list),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list),
     ),
   );
   nameInput.focus();

@@ -49,3 +49,30 @@ export function parseLog(log: string): Problem[] {
   }
   return problems;
 }
+
+const HINTS: [RegExp, string][] = [
+  [/Undefined control sequence/, 'コマンド名の打ち間違いか、必要なパッケージの \\usepackage 忘れかもしれません。'],
+  [/Missing \$ inserted/, '数式モードの外で数式用の記号（_ ^ など）を使っています。$...$ で囲んでください。'],
+  [/File `([^']+)' not found/, 'ファイルが見つかりません。ファイル名とフォルダ、アップロード済みかを確認してください。'],
+  [/LaTeX Error: Environment (\S+) undefined/, 'この環境を定義するパッケージが読み込まれていないか、名前が間違っています。'],
+  [/\\begin\{([^}]+)\} on input line \d+ ended by \\end\{([^}]+)\}/, '\\begin と \\end の組み合わせが合っていません。'],
+  [/Missing \\begin\{document\}/, '\\begin{document} より前に本文が書かれています。'],
+  [/Runaway argument|Paragraph ended before/, '閉じ括弧 } が足りない可能性があります。'],
+  [/Extra alignment tab/, '表の列数より & が多くなっています。'],
+  [/Misplaced alignment tab character &/, '& は表や align 環境の中でだけ使えます。文字として出すには \\& と書きます。'],
+  [/Too many \}'s|Extra \}/, '閉じ括弧 } が多すぎます。'],
+  [/Missing \} inserted|Missing \{ inserted/, '括弧 { } の対応が崩れています。'],
+  [/Double (sub|super)script/, '添字が二重になっています。{ } でまとめてください。'],
+  [/Citation `([^']+)'.* undefined/, '.bib ファイルにこのキーがあるか確認してください。'],
+  [/Reference `([^']+)'.* undefined/, '対応する \\label がありません。'],
+  [/There's no line here to end/, '行の無いところで \\\\ を使っています。'],
+  [/Emergency stop|Fatal error/, 'これより前のエラーが原因で処理が止まりました。最初のエラーから直してください。'],
+  [/Unicode character .* not set up for use with LaTeX|Package inputenc Error/, 'pdfLaTeX では扱えない文字です。日本語を含むなら LuaLaTeX か upLaTeX を選んでください。'],
+  [/Font .* not found|cannot be found/, 'フォントが見つかりません。フォント名を確認してください。'],
+];
+
+/** A plain-language pointer for the errors people hit most. */
+export function hintFor(message: string): string | null {
+  for (const [pattern, hint] of HINTS) if (pattern.test(message)) return hint;
+  return null;
+}
