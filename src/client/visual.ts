@@ -61,7 +61,45 @@ class FigureWidget extends WidgetType {
 
 const BLOCK_MATH = /\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}([\s\S]*?)\\end\{\1\2\}|\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g;
 const FIGURE = /\\includegraphics(?:\[[^\]]*\])?\{([^}\n]+)\}/g;
+const TABLE = /\\begin\{tabular\}(?:\[[^\]]*\])?\{[^\n]*?\}\s*\n([\s\S]*?)\\end\{tabular\}/g;
 const mathReady = StateEffect.define<null>();
+
+/** A read-only picture of a tabular environment; clicking it brings the source back for editing. */
+class TableWidget extends WidgetType {
+  constructor(private body: string) {
+    super();
+  }
+  override eq(other: TableWidget): boolean {
+    return other.body === this.body;
+  }
+  toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-v-table';
+    wrap.title = 'クリックで LaTeX のソースを編集';
+    const table = document.createElement('table');
+    const rows = this.body
+      .replace(/(^|[^\\])%.*$/gm, '$1')
+      .replace(/\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\}|cmidrule(\([^)]*\))?\{[^}]*\})/g, '')
+      .split(/\\\\(?:\[[^\]]*\])?/)
+      .map((row) => row.trim())
+      .filter(Boolean);
+    rows.forEach((row, index) => {
+      const tr = table.insertRow();
+      for (const cell of row.split(/(?<!\\)&/)) {
+        const td = document.createElement(index === 0 ? 'th' : 'td');
+        const multi = /\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}/.exec(cell);
+        if (multi) td.colSpan = Number(multi[1]);
+        td.textContent = (multi ? multi[2] : cell).replace(/\\(textbf|textit|emph|texttt|mathrm)\{([^}]*)\}/g, '$2').replace(/\\([&%$#_])/g, '$1').trim();
+        tr.append(td);
+      }
+    });
+    wrap.append(table);
+    return wrap;
+  }
+  override ignoreEvent(): boolean {
+    return false;
+  }
+}
 
 /** Display maths and figures span lines or sit between them, which only a state field may decorate. */
 function buildBlocks(state: EditorState): DecorationSet {
@@ -81,6 +119,13 @@ function buildBlocks(state: EditorState): DecorationSet {
       const tex = m[1] === 'align' || m[1] === 'eqnarray' ? `\\begin{aligned}${body}\\end{aligned}` : m[1] === 'gather' || m[1] === 'multline' ? `\\begin{gathered}${body}\\end{gathered}` : body;
       out.push(Decoration.replace({ widget: new MathWidget(tex.trim(), true), block: true }).range(from, to));
     }
+  }
+  TABLE.lastIndex = 0;
+  for (let m = TABLE.exec(text); m; m = TABLE.exec(text)) {
+    const from = m.index;
+    const to = from + m[0].length;
+    if (state.doc.lineAt(from).from !== from || state.doc.lineAt(to).to !== to || (selFrom <= to && selTo >= from)) continue;
+    out.push(Decoration.replace({ widget: new TableWidget(m[1]), block: true }).range(from, to));
   }
   FIGURE.lastIndex = 0;
   for (let m = FIGURE.exec(text); m; m = FIGURE.exec(text)) {
@@ -180,6 +225,10 @@ export const visualMode = [inlinePlugin, blockField];
 
 export const visualTheme = EditorView.baseTheme({
   '.cm-v-math.cm-v-display': { display: 'block', textAlign: 'center', padding: '8px 0', cursor: 'pointer' },
+  '.cm-v-table': { padding: '6px 0', cursor: 'pointer', fontFamily: 'var(--sans, system-ui, sans-serif)' },
+  '.cm-v-table table': { borderCollapse: 'collapse', margin: '0 auto' },
+  '.cm-v-table th, .cm-v-table td': { border: '1px solid var(--border)', padding: '3px 10px', textAlign: 'left' },
+  '.cm-v-table th': { background: 'var(--bg)' },
   '.cm-v-figure': { textAlign: 'center', padding: '6px 0' },
   '.cm-v-figure img': { maxWidth: '70%', maxHeight: '260px', border: '1px solid var(--border)', borderRadius: '4px', background: '#fff' },
   '.cm-v-heading': { fontFamily: 'var(--sans, system-ui, sans-serif)', fontWeight: '700', lineHeight: '1.5' },

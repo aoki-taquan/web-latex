@@ -63,8 +63,12 @@ export default {
     }
     const mine = path.match(/^\/api\/me\/projects\/([^/]+)$/);
     if (mine && request.method === 'PATCH') {
-      const body = (await request.json().catch(() => null)) as { archived?: unknown } | null;
-      await directory.setArchived(mine[1], body?.archived === true);
+      const body = (await request.json().catch(() => null)) as { archived?: unknown; tags?: unknown } | null;
+      if (typeof body?.archived === 'boolean') await directory.setArchived(mine[1], body.archived);
+      if (Array.isArray(body?.tags)) {
+        const tags = [...new Set(body.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim().slice(0, 30)).filter(Boolean))].slice(0, 10);
+        await directory.setTags(mine[1], tags);
+      }
       return json({ ok: true });
     }
     if (mine && request.method === 'DELETE') {

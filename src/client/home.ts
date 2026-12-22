@@ -85,11 +85,14 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     name: string;
     openedAt: number;
     archived: boolean;
+    tags: string[];
   }
   let showArchived = false;
+  let activeTag: string | null = null;
   let projects: Project[] | null = null;
   const filter = h('input', { type: 'text', class: 'filter', placeholder: 'プロジェクトを検索…', 'aria-label': 'プロジェクトを検索', hidden: true });
   const list = h('ul', { class: 'recent' });
+  const tagBar = h('div', { class: 'tag-bar', hidden: true, 'aria-label': 'タグで絞り込む' });
   const archiveToggle = h('button', { class: 'link', hidden: true, onclick: () => ((showArchived = !showArchived), renderList()) });
   const relative = new Intl.RelativeTimeFormat('ja', { numeric: 'auto' });
   const ago = (time: number): string => {
@@ -111,7 +114,15 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     if (archivedCount === 0) showArchived = false;
     archiveToggle.hidden = archivedCount === 0;
     archiveToggle.textContent = showArchived ? '← プロジェクト一覧に戻る' : `アーカイブ (${archivedCount})`;
-    const shown = projects.filter((p) => p.archived === showArchived && p.name.toLowerCase().includes(query));
+    const allTags = [...new Set(projects.flatMap((p) => p.tags))].sort((a, b) => a.localeCompare(b, 'ja'));
+    if (activeTag && !allTags.includes(activeTag)) activeTag = null;
+    tagBar.hidden = allTags.length === 0;
+    tagBar.replaceChildren(
+      ...allTags.map((tag) =>
+        h('button', { class: 'tag' + (tag === activeTag ? ' active' : ''), 'aria-pressed': String(tag === activeTag), onclick: () => ((activeTag = tag === activeTag ? null : tag), renderList()) }, tag),
+      ),
+    );
+    const shown = projects.filter((p) => p.archived === showArchived && (!activeTag || p.tags.includes(activeTag)) && p.name.toLowerCase().includes(query));
     if (shown.length === 0) {
       list.append(
         h('li', { class: 'muted recent-empty' }, projects.filter((p) => !p.archived).length === 0 && !showArchived && !query ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
@@ -120,7 +131,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     }
     for (const p of shown) {
       const link = h('a', { href: `/p/${p.id}`, class: 'recent-link' },
-        h('span', { class: 'recent-name' }, p.name || '無題のプロジェクト'),
+        h('span', { class: 'recent-name' }, p.name || '無題のプロジェクト', ...p.tags.map((tag) => h('span', { class: 'tag small' }, tag))),
         h('span', { class: 'muted recent-date', title: new Date(p.openedAt).toLocaleString('ja-JP') }, ago(p.openedAt)),
       );
       link.addEventListener('click', (e) => {
@@ -130,6 +141,17 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       });
       list.append(
         h('li', null, link,
+          h('button', {
+            class: 'btn small',
+            'aria-label': `${p.name} のタグを編集`,
+            onclick: async () => {
+              const input = await promptDialog({ title: 'タグ', label: 'カンマ区切りで入力（自分にだけ見えます）', value: p.tags.join(', '), okLabel: '保存' });
+              if (input === null) return;
+              p.tags = [...new Set(input.split(/[,、]/).map((t) => t.trim().slice(0, 30)).filter(Boolean))].slice(0, 10);
+              renderList();
+              void fetch(`/api/me/projects/${p.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tags: p.tags }) });
+            },
+          }, 'タグ'),
           h('button', {
             class: 'btn small',
             'aria-label': `${p.name} を${p.archived ? 'アーカイブから戻す' : 'アーカイブする'}`,
@@ -177,7 +199,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
       h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), h('span', { class: 'create-more' }, zipBtn, githubBtn)), form),
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list, archiveToggle),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), tagBar, list, archiveToggle),
     ),
   );
   nameInput.focus();
