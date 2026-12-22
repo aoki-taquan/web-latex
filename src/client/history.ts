@@ -1,10 +1,11 @@
-import { clear, h, toast } from './dom';
+import { clear, h, promptDialog, toast } from './dom';
 import { diffLines } from './diff';
 
 interface Snapshot {
   id: number;
   at: number;
   by: string;
+  label: string;
 }
 
 export interface HistoryHost {
@@ -21,7 +22,7 @@ export interface HistoryHost {
 export async function openHistory(host: HistoryHost): Promise<void> {
   const res = await fetch(`${host.api}/history`).catch(() => null);
   if (!res?.ok) return toast('履歴を読み込めませんでした', 'error');
-  const { snapshots } = (await res.json()) as { snapshots: Snapshot[] };
+  let { snapshots } = (await res.json()) as { snapshots: Snapshot[] };
 
   const snapList = h('div', { class: 'history-col history-snaps' });
   const fileList = h('div', { class: 'history-col history-files' });
@@ -33,6 +34,7 @@ export async function openHistory(host: HistoryHost): Promise<void> {
       'div',
       { class: 'history-head' },
       h('h2', null, '履歴'),
+      host.canRestore ? h('button', { class: 'btn small', onclick: () => void saveNamed(null) }, '現在の状態に名前を付けて保存') : null,
       h('span', { class: 'muted' }, 'コンパイル時と、全員がプロジェクトを閉じたときに自動で保存されます。'),
       h('button', { class: 'btn icon small', 'aria-label': '閉じる', onclick: () => dialog.close() }, '×'),
     ),
@@ -121,20 +123,42 @@ export async function openHistory(host: HistoryHost): Promise<void> {
     renderFiles();
   };
 
-  if (snapshots.length === 0) {
-    snapList.append(h('p', { class: 'muted pad' }, 'まだ履歴がありません。コンパイルすると最初の版が保存されます。'));
+  /** Name a version (or, with null, save the current state under a name). Named versions are never pruned. */
+  async function saveNamed(snapshot: Snapshot | null): Promise<void> {
+    const label = await promptDialog({ title: snapshot ? 'この版に名前を付ける' : '現在の状態を保存', label: '名前（例: 初稿、査読前）', value: snapshot?.label ?? '', okLabel: '保存' });
+    if (label === null) return;
+    const r = await fetch(`${host.api}/history${snapshot ? `/${snapshot.id}` : ''}`, {
+      method: snapshot ? 'PUT' : 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label }),
+    }).catch(() => null);
+    if (!r?.ok) return toast('保存できませんでした', 'error');
+    snapshots = ((await r.json()) as { snapshots: Snapshot[] }).snapshots;
+    renderSnapshots(snapshot?.id);
   }
-  snapshots.forEach((snapshot, i) => {
-    const el = h(
-      'button',
-      { class: 'history-item' },
-      h('span', { class: 'history-name' }, format.format(snapshot.at)),
-      h('span', { class: 'muted' }, snapshot.by || '自動保存'),
-    );
-    el.addEventListener('click', () => void selectSnapshot(snapshot, el));
-    snapList.append(el);
-    if (i === 0) void selectSnapshot(snapshot, el);
-  });
+
+  function renderSnapshots(keep?: number): void {
+    clear(snapList);
+    if (snapshots.length === 0) {
+      snapList.append(h('p', { class: 'muted pad' }, 'まだ履歴がありません。コンパイルすると最初の版が保存されます。'));
+    }
+    snapshots.forEach((snapshot, i) => {
+      const el = h(
+        'div',
+        { class: 'history-item', role: 'button', tabIndex: 0 },
+        h('span', { class: 'history-name' }, snapshot.label ? h('span', { class: 'version-label' }, snapshot.label) : null, format.format(snapshot.at)),
+        h('span', { class: 'muted' }, snapshot.by || '自動保存'),
+        host.canRestore
+          ? h('button', { class: 'link', onclick: (e: Event) => (e.stopPropagation(), void saveNamed(snapshot)) }, snapshot.label ? '名前を変更' : '名前を付ける')
+          : null,
+      );
+      el.addEventListener('click', () => void selectSnapshot(snapshot, el));
+      el.addEventListener('keydown', (e) => e.target === el && e.key === 'Enter' && void selectSnapshot(snapshot, el));
+      snapList.append(el);
+      if (keep === undefined ? i === 0 : snapshot.id === keep) void selectSnapshot(snapshot, el);
+    });
+  }
+  renderSnapshots();
 
   document.body.append(dialog);
   dialog.showModal();

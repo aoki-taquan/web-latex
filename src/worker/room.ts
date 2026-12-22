@@ -100,6 +100,12 @@ export class ProjectRoom extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS history_files (hid INTEGER NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY (hid, path));
     `);
+    // Added after the first release: named versions.
+    try {
+      this.sql.exec("ALTER TABLE history ADD COLUMN label TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* already there */
+    }
     this.doc = new Y.Doc();
     this.updateGroups = 0;
     this.loadDoc();
@@ -330,7 +336,7 @@ export class ProjectRoom extends DurableObject<Env> {
    * deletion. Taken at natural checkpoints (each compile, the last person leaving) and only
    * when something changed since the previous one.
    */
-  private async snapshot(by: string): Promise<void> {
+  private async snapshot(by: string): Promise<number | null> {
     const entries: [string, string][] = [];
     for (const [path, text] of this.doc.getMap<Y.Text>(Y_FILES)) {
       if (!(text instanceof Y.Text)) continue;
@@ -341,22 +347,37 @@ export class ProjectRoom extends DurableObject<Env> {
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(entries)));
     const digest = toBase64(new Uint8Array(hash));
     const last = this.sql.exec<{ digest: string }>('SELECT digest FROM history ORDER BY id DESC LIMIT 1').toArray()[0];
-    if (last?.digest === digest) return;
+    if (last?.digest === digest) return null;
     const hid = this.sql
       .exec<{ id: number }>('INSERT INTO history (at, by, digest) VALUES (?, ?, ?) RETURNING id', Date.now(), by, digest)
       .one().id;
     for (const [path, content] of entries) {
       this.sql.exec('INSERT INTO history_files (hid, path, content) VALUES (?, ?, ?)', hid, path, content);
     }
+    // Old automatic versions are dropped; the ones somebody named are kept.
     const cutoff = this.sql.exec<{ id: number }>('SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?', MAX_HISTORY).toArray()[0];
     if (cutoff) {
-      this.sql.exec('DELETE FROM history_files WHERE hid <= ?', cutoff.id);
-      this.sql.exec('DELETE FROM history WHERE id <= ?', cutoff.id);
+      this.sql.exec("DELETE FROM history_files WHERE hid IN (SELECT id FROM history WHERE id <= ? AND label = '')", cutoff.id);
+      this.sql.exec("DELETE FROM history WHERE id <= ? AND label = ''", cutoff.id);
     }
+    return hid;
+  }
+
+  /** Name a version; with no id, save the current state first (or name the latest when nothing changed). */
+  private async labelVersion(request: Request, id: number | null, by: string): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as { label?: unknown } | null;
+    const label = typeof body?.label === 'string' ? body.label.trim().slice(0, 100) : '';
+    if (id === null) {
+      if (!label) return json({ error: '名前を入力してください' }, 400);
+      id = (await this.snapshot(by)) ?? this.sql.exec<{ id: number }>('SELECT id FROM history ORDER BY id DESC LIMIT 1').toArray()[0]?.id ?? null;
+      if (id === null) return json({ error: '保存する内容がありません' }, 400);
+    }
+    this.sql.exec('UPDATE history SET label = ? WHERE id = ?', label, id);
+    return this.historyList();
   }
 
   private historyList(): Response {
-    const rows = this.sql.exec<{ id: number; at: number; by: string }>('SELECT id, at, by FROM history ORDER BY id DESC').toArray();
+    const rows = this.sql.exec<{ id: number; at: number; by: string; label: string }>('SELECT id, at, by, label FROM history ORDER BY id DESC').toArray();
     return json({ snapshots: rows });
   }
 
@@ -429,6 +450,8 @@ export class ProjectRoom extends DurableObject<Env> {
     if (rest === '/history' && request.method === 'GET') return this.historyList();
     const snap = rest.match(/^\/history\/(\d+)$/);
     if (snap && request.method === 'GET') return this.historyGet(Number(snap[1]));
+    if (snap && request.method === 'PUT') return canEdit ? this.labelVersion(request, Number(snap[1]), who.name) : readOnly();
+    if (rest === '/history' && request.method === 'POST') return canEdit ? this.labelVersion(request, null, who.name) : readOnly();
     if (rest === '/synctex' && request.method === 'POST') return this.handleSynctex(request);
     if (rest === '/pdf' && request.method === 'GET') {
       return this.blobResponse(PDF_BLOB, 'application/pdf', { 'content-disposition': 'inline; filename="output.pdf"' });
@@ -681,6 +704,7 @@ export class ProjectRoom extends DurableObject<Env> {
       engine: ENGINES.includes(engine) ? engine : 'pdflatex',
       timeoutSec: Math.max(10, Number(this.env.COMPILE_TIMEOUT_SEC) || 300),
       shellEscape: true,
+      haltOnError: settings.get('haltOnError') === true,
       clean,
     };
     yield JSON.stringify(header).slice(0, -1) + ',"files":[';

@@ -25,6 +25,8 @@ import { openHistory } from './history';
 import { openSearch } from './search';
 import { openShare } from './share';
 import { openPrefs } from './prefs';
+import { createReview } from './review';
+import { openSymbols } from './symbols';
 import { putHandoff, takeHandoff } from './handoff';
 import { countWords } from './wordcount';
 import { colorFor, store, type User } from './storage';
@@ -110,6 +112,35 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const compileMenuBtn = h('button', { class: 'btn primary compile-more', 'aria-label': 'コンパイルのオプション' }, '▾');
   const projectMenuBtn = h('button', { class: 'btn icon', 'aria-label': 'プロジェクトメニュー', title: 'メニュー' }, '⋯');
   const shareBtn = h('button', { class: 'btn' }, '共有');
+  const reviewBtn = h('button', { class: 'btn', title: 'チャットとコメント' }, 'レビュー');
+
+  const review = createReview({
+    doc,
+    me: { name: user.name, color },
+    canEdit,
+    reveal: (thread) => {
+      if (!files.has(thread.path)) return toast('このコメントのファイルは削除されています', 'error');
+      select(thread.path);
+      const range = review.locate(thread);
+      if (range) editor.gotoIndex(range.from);
+      setView('editor');
+    },
+    onUnread: (count) => reviewBtn.replaceChildren('レビュー', ...(count ? [h('span', { class: 'count' }, String(count))] : [])),
+    lastSeen: () => store.get<number>(`wl:chat:${id}`, 0),
+    markSeen: (at) => store.set(`wl:chat:${id}`, at),
+  });
+  const refreshMarks = () => {
+    if (selected && files.has(selected)) editor.setMarks(review.ranges(selected));
+  };
+  review.threads.observe(() => refreshMarks());
+  reviewBtn.onclick = () => review.toggle();
+  const addComment = async () => {
+    const text = selected ? files.get(selected) : undefined;
+    const { from, to } = editor.selection();
+    if (!text || from === to) return toast('コメントを付ける部分を選択してください');
+    const comment = await promptDialog({ title: 'コメントを追加', label: `「${text.toString().slice(from, to).replace(/\s+/g, ' ').slice(0, 60)}」について`, okLabel: '追加' });
+    if (comment?.trim()) review.add(selected!, text, from, to, comment.trim());
+  };
 
   const titleEl = h('h1', { class: 'sr-only' }, 'プロジェクト');
   const treeEl = h('div', { class: 'tree', role: 'tree' });
@@ -137,8 +168,12 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const editorHost = h('div', { class: 'editor-host' });
   const previewHost = h('div', { class: 'preview-host', hidden: true });
   const presenceEl = h('span', { class: 'presence' });
+  const symbolBtn = h('button', { class: 'btn icon small write', title: '記号を挿入', 'aria-label': '記号を挿入' }, 'Ω');
+  const commentBtn = h('button', { class: 'btn small write', title: '選択した部分にコメント (Ctrl/⌘ + Alt + M)' }, 'コメント');
   const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
-  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, showInPdfBtn), editorHost, previewHost);
+  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
+  symbolBtn.onclick = () => openSymbols((command) => editor.insert(command));
+  commentBtn.onclick = () => void addComment();
 
   const pdfTab = h('button', { class: 'tab active', role: 'tab', 'aria-selected': 'true' }, 'PDF');
   const logTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false' }, 'ログ');
@@ -186,12 +221,13 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       connEl,
       h('div', { class: 'spacer' }),
       usersEl,
+      reviewBtn,
       shareBtn,
       projectMenuBtn,
       engineSelect,
       h('div', { class: 'compile-group write' }, compileBtn, compileMenuBtn),
     ),
-    h('main', { class: 'workspace' }, sidebar, splitA, editorPane, splitB, outputPane, loading),
+    h('main', { class: 'workspace' }, sidebar, splitA, editorPane, splitB, outputPane, review.panel, loading),
     mobileNav,
   );
   root.replaceChildren(app);
@@ -242,6 +278,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const editor = new Editor(editorHost, awareness, {
     onCompile: () => void compile(),
     onShowInPdf: () => void showInPdf(),
+    onThread: (threadId) => review.focusThread(threadId),
     labels: () => scan(/\\label\{([^{}]+)\}/g, /\.(tex|ltx)$/i),
     citations: () => {
       const out: { key: string; detail?: string }[] = [];
@@ -335,6 +372,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       previewHost.hidden = true;
       editorHost.hidden = false;
       editor.open(text, path!);
+      refreshMarks();
       if (opts.focus) editor.focus();
     } else {
       editor.close();
@@ -634,8 +672,16 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
         const asset = assets.get(from);
         if (text) {
           const content = text.toString();
+          // Comments are anchored inside the text that is about to be replaced: note where they are.
+          const anchors = new Map<string, { from: number; to: number }>();
+          for (const t of review.threads.values()) {
+            const range = t.path === from ? review.locate(t) : null;
+            if (range) anchors.set(t.id, range);
+          }
           files.delete(from);
-          files.set(to, new Y.Text(content));
+          const fresh = new Y.Text(content);
+          files.set(to, fresh);
+          review.reanchor(from, to, fresh, anchors);
         } else if (asset) {
           assets.delete(from);
           assets.set(to, { ...asset });
@@ -1053,6 +1099,10 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
           toast(`自動コンパイルを${autoCompile ? 'オン' : 'オフ'}にしました`);
         },
       },
+      {
+        label: `最初のエラーで停止: ${settings.get('haltOnError') ? 'オン ✓' : 'オフ'}`,
+        action: () => (settings as Y.Map<unknown>).set('haltOnError', !settings.get('haltOnError')),
+      },
       { label: 'キャッシュを消して再コンパイル', action: () => void compile(true) },
     ]);
 
@@ -1181,6 +1231,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       ['ファイル一覧で ↑ ↓ / F2 / Delete', '移動 / 名前変更 / 削除'],
       [`${mod} + P`, 'ファイルをすばやく開く'],
       [`${mod} + Shift + F`, 'プロジェクト内を検索'],
+      [`${mod} + Alt + M`, '選択した部分にコメント'],
       [`${mod} + F`, '検索と置換'],
       [`${mod} + B / ${mod} + I`, '太字 / 斜体'],
       [`${mod} + /`, 'コメントの切り替え'],
@@ -1201,7 +1252,10 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   }
 
   window.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+    if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyM' && canEdit) {
+      e.preventDefault();
+      void addComment();
+    } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       searchProject();
     } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
@@ -1292,6 +1346,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     if (started) return;
     started = true;
     loading.remove();
+    review.start();
     renderSettings();
     renderUsers();
     const last = store.get<string | null>(`wl:last:${id}`, null);

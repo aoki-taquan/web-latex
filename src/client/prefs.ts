@@ -5,10 +5,11 @@ interface Prefs {
   theme: 'system' | 'light' | 'dark';
   fontSize: number;
   wrap: boolean;
+  keymap: 'default' | 'vim' | 'emacs';
   spellcheck: boolean;
 }
 
-const DEFAULTS: Prefs = { theme: 'system', fontSize: 14, wrap: true, spellcheck: false };
+const DEFAULTS: Prefs = { theme: 'system', fontSize: 14, wrap: true, spellcheck: false, keymap: 'default' };
 
 export function loadPrefs(): Prefs {
   return { ...DEFAULTS, ...store.get<Partial<Prefs>>('wl:prefs', {}) };
@@ -47,6 +48,15 @@ export function openPrefs(): void {
     sizeLabel.textContent = `${prefs.fontSize}px`;
     update();
   });
+  const keymap = h(
+    'select',
+    { class: 'select' },
+    ...(['default', 'vim', 'emacs'] as const).map((value) => h('option', { value, selected: prefs.keymap === value }, { default: '標準', vim: 'Vim', emacs: 'Emacs' }[value])),
+  );
+  keymap.addEventListener('change', () => {
+    prefs.keymap = keymap.value as Prefs['keymap'];
+    update();
+  });
   const toggle = (key: 'wrap' | 'spellcheck') => {
     const box = h('input', { type: 'checkbox', checked: prefs[key] });
     box.addEventListener('change', () => {
@@ -61,6 +71,7 @@ export function openPrefs(): void {
     h('h2', null, '表示設定'),
     h('label', null, 'テーマ', theme, h('span')),
     h('label', null, 'エディタの文字', size, sizeLabel),
+    h('label', null, 'キー操作', keymap, h('span')),
     h('label', null, '長い行を折り返す', h('span'), toggle('wrap')),
     h('label', null, 'スペルチェック', h('span', { class: 'muted', style: 'font-size:12px' }, 'ブラウザの機能を使います'), toggle('spellcheck')),
     h('p', { class: 'muted' }, 'この設定はこのブラウザにだけ保存されます。'),

@@ -16,6 +16,8 @@ import { tags as t } from '@lezer/highlight';
 import { yCollab } from 'y-codemirror.next';
 import * as Y from 'yjs';
 import { loadPrefs } from './prefs';
+import { vim } from '@replit/codemirror-vim';
+import { emacs } from '@replit/codemirror-emacs';
 import type { Awareness } from 'y-protocols/awareness';
 
 const highlight = HighlightStyle.define([
@@ -49,8 +51,35 @@ const theme = EditorView.theme({
   '.cm-diagnostic': { fontFamily: 'var(--sans)', fontSize: '13px', padding: '6px 10px' },
   '.cm-diagnostic-error': { borderLeftColor: 'var(--danger)' },
   '.cm-diagnostic-warning': { borderLeftColor: 'var(--warning)' },
+  '.cm-comment': { backgroundColor: 'var(--comment)', borderBottom: '2px solid var(--comment-line)', cursor: 'pointer' },
   '.cm-flash-line': { backgroundColor: 'var(--flash) !important' },
   '&.cm-focused': { outline: 'none' },
+});
+
+/** Text that carries an open comment. */
+export interface Mark {
+  id: string;
+  from: number;
+  to: number;
+}
+const setMarks = StateEffect.define<Mark[]>();
+const markField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    value = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setMarks)) continue;
+      const length = tr.state.doc.length;
+      value = Decoration.set(
+        effect.value
+          .filter((m) => m.from < m.to && m.to <= length)
+          .sort((a, b) => a.from - b.from)
+          .map((m) => Decoration.mark({ class: 'cm-comment', attributes: { 'data-thread': m.id } }).range(m.from, m.to)),
+      );
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 /** Brief highlight of one line, so the eye finds it after a jump from the PDF, the log or the outline. */
@@ -93,6 +122,8 @@ const PACKAGES = [
 
 /** What the editor needs to know about the rest of the project. */
 export interface EditorContext {
+  /** A commented stretch of text was clicked. */
+  onThread?: (id: string) => void;
   onCompile: () => void;
   /** Show where the cursor is in the PDF. */
   onShowInPdf: () => void;
@@ -233,11 +264,37 @@ export class Editor {
     this.view = new EditorView({ parent, state: EditorState.create({ doc: '' }) });
     // Display settings apply to the open file at once, without losing the cursor or undo history.
     window.addEventListener('wl:prefs', () => {
-      if (this.current) this.view.dispatch({ effects: this.display.reconfigure(this.displayExtensions()) });
+      if (this.current) this.view.dispatch({ effects: [this.display.reconfigure(this.displayExtensions()), this.keys.reconfigure(this.keyExtensions())] });
     });
   }
 
   private display = new Compartment();
+  private keys = new Compartment();
+  private marks: Mark[] = [];
+
+  /** Vim and Emacs bindings must come before the default keymaps to take precedence. */
+  private keyExtensions(): Extension {
+    const mode = loadPrefs().keymap;
+    return mode === 'vim' ? vim() : mode === 'emacs' ? emacs() : [];
+  }
+
+  /** Highlight the commented stretches of the open file. */
+  setMarks(marks: Mark[]): void {
+    this.marks = marks;
+    if (this.current) this.view.dispatch({ effects: setMarks.of(marks) });
+  }
+
+  selection(): { from: number; to: number } {
+    const { from, to } = this.view.state.selection.main;
+    return { from, to };
+  }
+
+  /** Put text at the cursor (replacing the selection) and keep typing after it. */
+  insert(text: string): void {
+    if (!this.current || this.readOnly) return;
+    this.view.dispatch(this.view.state.replaceSelection(text));
+    this.view.focus();
+  }
 
   private displayExtensions(): Extension[] {
     const prefs = loadPrefs();
@@ -273,6 +330,15 @@ export class Editor {
     };
     const images = (list: FileList | undefined | null) => [...(list ?? [])].filter((f) => f.type.startsWith('image/'));
     return [
+      this.keys.of(this.keyExtensions()),
+      markField,
+      EditorView.domEventHandlers({
+        click: (event) => {
+          const id = (event.target as HTMLElement).closest?.('.cm-comment')?.getAttribute('data-thread');
+          if (id && this.view.state.selection.main.empty) this.ctx.onThread?.(id);
+          return false;
+        },
+      }),
       Prec.high(
         keymap.of([
           { key: 'Mod-s', run: run(this.ctx.onCompile), preventDefault: true },
@@ -330,6 +396,7 @@ export class Editor {
     this.problems = [];
     const latex = /\.(tex|ltx|sty|cls|dtx|ins|def|clo|tikz|pgf|bib)$/i.test(path);
     this.view.setState(EditorState.create({ doc: text.toString(), extensions: this.extensions(text, latex) }));
+    this.marks = [];
   }
 
   close(): void {

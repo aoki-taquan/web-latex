@@ -196,7 +196,8 @@ async function compile(req) {
     '-interaction=nonstopmode',
     '-file-line-error',
     '-synctex=1',
-    '-f', // keep going after errors and still produce a PDF when possible
+    // Normally keep going after errors and still produce a PDF when possible.
+    ...(req.haltOnError ? ['-latexoption=-halt-on-error'] : ['-f']),
     ...(req.shellEscape === false ? ['-no-shell-escape'] : ['-shell-escape']),
     main,
   ];
