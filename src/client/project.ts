@@ -1300,22 +1300,61 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     renderBuild();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- shared by the text and asset maps
+    // What we last typed into the open file. A rename or a same-name create by someone else swaps
+    // the underlying text for a copy that may have been taken a moment before our last keystrokes.
+    let typed: { text: Y.Text; content: string; at: number } | null = null;
+    doc.on('afterTransaction', (tr: Y.Transaction) => {
+      const open = editor.openText;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if (tr.local && open && tr.changed.has(open as unknown as Y.AbstractType<Y.YEvent<any>>)) typed = { text: open, content: open.toString(), at: Date.now() };
+    });
+    const carryOver = (target: Y.Text | undefined, how: 'replace' | 'append') => {
+      const mine = typed;
+      typed = null;
+      if (!canEdit || !target || !mine || mine.text !== editor.openText || Date.now() - mine.at > 3000) return;
+      const theirs = target.toString();
+      if (theirs === mine.content) return;
+      if (how === 'append') {
+        if (mine.content && !theirs.includes(mine.content)) target.insert(theirs.length, (theirs && !theirs.endsWith('\n') ? '\n' : '') + mine.content);
+        return;
+      }
+      // Replace only the stretch that differs, so the rest of the copy is left alone.
+      let start = 0;
+      while (start < theirs.length && start < mine.content.length && theirs[start] === mine.content[start]) start++;
+      let end = 0;
+      while (end < theirs.length - start && end < mine.content.length - start && theirs[theirs.length - 1 - end] === mine.content[mine.content.length - 1 - end]) end++;
+      doc.transact(() => {
+        target.delete(start, theirs.length - start - end);
+        target.insert(start, mine.content.slice(start, mine.content.length - end));
+      });
+    };
     const onEntries = (event: Y.YMapEvent<any>) => {
+      // Read the change now, act once the transaction is over: opening another file or writing
+      // to the document from inside an observer would be folded into the change being applied.
+      const added = [...event.changes.keys].filter(([, change]) => change.action === 'add').map(([key]) => key);
+      const local = event.transaction.local;
+      queueMicrotask(() => applyEntries(added, local));
+    };
+    const applyEntries = (added: string[], local: boolean) => {
       if (selected && !exists(selected)) {
         const gone = selected;
         // Someone else renamed or moved what we have open: follow it. A move shows up as one
         // entry removed and another added in the same change.
-        const added = [...event.changes.keys].filter(([, change]) => change.action === 'add').map(([key]) => key);
         const base = gone.split('/').pop();
         const moved = added.find((key) => key.split('/').pop() === base) ?? (added.length === 1 ? added[0] : null);
-        if (!event.transaction.local && moved && exists(moved)) {
+        if (!local && moved && exists(moved)) {
+          carryOver(files.get(moved), 'replace');
           select(moved);
           toast(`「${gone}」は「${moved}」に移動されました`);
         } else {
           select(exists(mainFile()) ? mainFile() : null);
-          if (!event.transaction.local) toast(`開いていた「${gone}」は削除されました`);
+          if (!local) toast(`開いていた「${gone}」は削除されました`);
         }
-      } else if (selected && files.get(selected) && files.get(selected) !== editor.openText) select(selected);
+      } else if (selected && files.get(selected) && files.get(selected) !== editor.openText) {
+        // Two people created the same file at once and theirs won: keep what we had typed too.
+        if (!local) carryOver(files.get(selected), 'append');
+        select(selected);
+      }
       else renderTree();
     };
     files.observe(onEntries);
