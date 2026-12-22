@@ -1,0 +1,43 @@
+name: Deploy
+
+# Run by hand from the Actions tab. Needs two repository secrets and two repository variables:
+#   secrets.CLOUDFLARE_API_TOKEN   token allowed to edit Workers Scripts, Containers and Cloudchamber
+#   secrets.CLOUDFLARE_ACCOUNT_ID
+#   vars.ACCESS_TEAM_DOMAIN        Zero Trust team name ("myteam" for myteam.cloudflareaccess.com)
+#   vars.ACCESS_AUD                Application Audience (AUD) tag of the Access application
+on:
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check settings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+        run: |
+          missing=""
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID ACCESS_TEAM_DOMAIN ACCESS_AUD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then echo "::error::Not set:$missing"; exit 1; fi
+      - run: npm run typecheck && npm test
+      # The TeX Live image is several GB: make room for building and pushing it.
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android && df -h /
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx vite build && npx wrangler deploy --var ACCESS_TEAM_DOMAIN:${{ vars.ACCESS_TEAM_DOMAIN }} --var ACCESS_AUD:${{ vars.ACCESS_AUD }}

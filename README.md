@@ -67,6 +67,8 @@ npx wrangler login
 npm run deploy
 ```
 
+手元に Docker がない場合は、GitHub Actions からもデプロイできます。リポジトリの Settings → Secrets and variables → Actions で、シークレット `CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID` と、変数 `ACCESS_TEAM_DOMAIN`・`ACCESS_AUD` を登録し、Actions タブの「Deploy」を手動で実行します。
+
 初回はイメージ（TeX Live フルで数 GB）のビルドとプッシュに時間がかかります。デプロイ直後はコンテナのプロビジョニングに数分かかることがあります。
 
 ### 設定（`wrangler.jsonc`）
