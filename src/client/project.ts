@@ -24,7 +24,7 @@ import { openPalette } from './palette';
 import { openHistory } from './history';
 import { openSearch } from './search';
 import { openShare } from './share';
-import { openPrefs } from './prefs';
+import { loadPrefs, openPrefs, setPref } from './prefs';
 import { createReview } from './review';
 import { openSymbols } from './symbols';
 import { putHandoff, takeHandoff } from './handoff';
@@ -173,10 +173,18 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const previewHost = h('div', { class: 'preview-host', hidden: true });
   const presenceEl = h('span', { class: 'presence' });
   const trackingEl = h('button', { class: 'tracking', hidden: true, title: '編集は提案として記録されます。クリックで一覧を開きます。' }, '変更を記録中');
+  const visualBtn = h('button', { class: 'btn small', title: '見出し・太字・数式などを整形して表示します（中身は LaTeX のままです）', 'aria-pressed': String(loadPrefs().visual) }, 'ビジュアル');
+  visualBtn.onclick = () => {
+    const on = !loadPrefs().visual;
+    setPref('visual', on);
+    visualBtn.setAttribute('aria-pressed', String(on));
+  };
+  const boldBtn = h('button', { class: 'btn icon small write', title: '太字 (Ctrl/⌘ + B)', 'aria-label': '太字', style: 'font-weight:800', onclick: () => editor.wrap('textbf') }, 'B');
+  const italicBtn = h('button', { class: 'btn icon small write', title: '斜体 (Ctrl/⌘ + I)', 'aria-label': '斜体', style: 'font-style:italic;font-family:Georgia,serif', onclick: () => editor.wrap('textit') }, 'I');
   const symbolBtn = h('button', { class: 'btn icon small write', title: '記号を挿入', 'aria-label': '記号を挿入' }, 'Ω');
   const commentBtn = h('button', { class: 'btn small write', title: '選択した部分にコメント (Ctrl/⌘ + Alt + M)' }, 'コメント');
   const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
-  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, trackingEl, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
+  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, trackingEl, visualBtn, boldBtn, italicBtn, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
   trackingEl.onclick = () => review.toggle(true, 'changes');
   symbolBtn.onclick = () => openSymbols((command) => editor.insert(command));
   commentBtn.onclick = () => void addComment();

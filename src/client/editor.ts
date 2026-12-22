@@ -16,6 +16,7 @@ import { tags as t } from '@lezer/highlight';
 import { yCollab } from 'y-codemirror.next';
 import * as Y from 'yjs';
 import { loadPrefs } from './prefs';
+import { visualMode, visualTheme } from './visual';
 import { vim } from '@replit/codemirror-vim';
 import { emacs } from '@replit/codemirror-emacs';
 import type { Awareness } from 'y-protocols/awareness';
@@ -306,6 +307,14 @@ export class Editor {
   }
 
   private display = new Compartment();
+  private latex = false;
+
+  /** Wrap the selection in a command such as \\textbf{…}. */
+  wrap(command: string): void {
+    if (!this.current || this.readOnly) return;
+    wrapWith(command)(this.view);
+    this.view.focus();
+  }
   private keys = new Compartment();
   private marks: Mark[] = [];
 
@@ -337,6 +346,7 @@ export class Editor {
     const prefs = loadPrefs();
     return [
       prefs.wrap ? EditorView.lineWrapping : [],
+      prefs.visual && this.latex ? [visualMode, visualTheme] : [],
       EditorView.contentAttributes.of({ 'aria-label': 'ソースコード', tabindex: '0', spellcheck: String(prefs.spellcheck) }),
     ];
   }
@@ -447,6 +457,7 @@ export class Editor {
     this.current = text;
     this.problems = [];
     const latex = /\.(tex|ltx|sty|cls|dtx|ins|def|clo|tikz|pgf|bib)$/i.test(path);
+    this.latex = latex;
     this.view.setState(EditorState.create({ doc: text.toString(), extensions: this.extensions(text, latex) }));
     this.marks = [];
   }

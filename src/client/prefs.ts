@@ -5,14 +5,22 @@ interface Prefs {
   theme: 'system' | 'light' | 'dark';
   fontSize: number;
   wrap: boolean;
+  /** Show LaTeX formatted (headings, emphasis, maths) instead of as plain source. */
+  visual: boolean;
   keymap: 'default' | 'vim' | 'emacs';
   spellcheck: boolean;
 }
 
-const DEFAULTS: Prefs = { theme: 'system', fontSize: 14, wrap: true, spellcheck: false, keymap: 'default' };
+const DEFAULTS: Prefs = { theme: 'system', fontSize: 14, wrap: true, visual: false, spellcheck: false, keymap: 'default' };
 
 export function loadPrefs(): Prefs {
   return { ...DEFAULTS, ...store.get<Partial<Prefs>>('wl:prefs', {}) };
+}
+
+/** Change one setting from outside the dialog (the editor's own toggles). */
+export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void {
+  store.set('wl:prefs', { ...loadPrefs(), [key]: value });
+  window.dispatchEvent(new Event('wl:prefs'));
 }
 
 /** Per-browser display settings; applied before anything is drawn. */

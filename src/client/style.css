@@ -1993,3 +1993,18 @@ kbd {
   border-left-color: var(--danger);
   text-decoration: line-through;
 }
+
+.btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.editor-pane .pane-head {
+  gap: 4px;
+}
+
+.editor-pane .pane-title.path {
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
