@@ -57,3 +57,11 @@ test('line diff keeps unchanged lines and marks the rest', () => {
   assert.deepEqual(d.map((l) => `${l.kind[0]}:${l.text}`), ['s:a', 'o:b', 'n:B', 's:c', 's:d', 'n:e']);
   assert.deepEqual(diffLines('x', 'x'), [{ kind: 'same', text: 'x' }]);
 });
+
+import { searchFiles } from '../src/client/textsearch.ts';
+
+test('project search is case-insensitive and reports line and column', () => {
+  const hits = searchFiles([['a.tex', 'one\nTwo Gauss\n'], ['b.tex', 'gauss']], 'gauss');
+  assert.deepEqual(hits.map((h) => [h.path, h.line, h.column]), [['a.tex', 2, 4], ['b.tex', 1, 0]]);
+  assert.equal(searchFiles([['a.tex', 'x']], 'x').length, 0);
+});

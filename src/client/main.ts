@@ -1,7 +1,9 @@
 import { h } from './dom';
 import { showHome } from './home';
+import { applyPrefs } from './prefs';
 import type { User } from './storage';
 
+applyPrefs();
 const root = document.getElementById('app')!;
 
 function navigate(path: string): void {

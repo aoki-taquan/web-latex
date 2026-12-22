@@ -60,7 +60,7 @@ export default {
         : 'ja-lualatex';
       const name = (typeof body.name === 'string' ? body.name.trim() : '').slice(0, 200) || '無題のプロジェクト';
       const id = newProjectId();
-      await env.ROOM.get(env.ROOM.idFromName(id)).init(id, name, template);
+      await env.ROOM.get(env.ROOM.idFromName(id)).init(id, name, template, user);
       await directory.touch(id, name);
       return json({ id, name }, 201);
     }
@@ -70,12 +70,15 @@ export default {
       if (!ID_RE.test(m[1])) return json({ error: 'not found' }, 404);
       const forwarded = new Request(request);
       forwarded.headers.set(USER_HEADER, encodeURIComponent(user.name));
+      forwarded.headers.set('x-wl-uid', encodeURIComponent(user.id));
+      forwarded.headers.set('x-wl-email', encodeURIComponent(user.email));
       const response = await env.ROOM.get(env.ROOM.idFromName(m[1])).fetch(forwarded);
       // Opening a project (the client asks for /info first) files it under "my projects".
       if (m[2] === '/info' && request.method === 'GET' && response.ok) {
         const info = (await response.clone().json()) as { name?: string };
         ctx.waitUntil(directory.touch(m[1], info.name ?? ''));
       }
+      if (!m[2] && request.method === 'DELETE' && response.ok) ctx.waitUntil(directory.remove(m[1]));
       return response;
     }
 

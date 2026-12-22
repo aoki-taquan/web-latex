@@ -28,7 +28,7 @@ const highlight = HighlightStyle.define([
 ]);
 
 const theme = EditorView.theme({
-  '&': { height: '100%', fontSize: '14px', backgroundColor: 'var(--surface)', color: 'var(--text)' },
+  '&': { height: '100%', fontSize: 'var(--editor-font-size, 14px)', backgroundColor: 'var(--surface)', color: 'var(--text)' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.6' },
   // Room above the first line for a collaborator's name tag.
   '.cm-content': { caretColor: 'var(--text)', padding: '18px 0 8px' },
@@ -228,7 +228,7 @@ export class Editor {
   private problems: LineProblem[] = [];
   private flashTimer = 0;
 
-  constructor(parent: HTMLElement, private awareness: Awareness, private ctx: EditorContext) {
+  constructor(parent: HTMLElement, private awareness: Awareness, private ctx: EditorContext, private readOnly = false) {
     this.view = new EditorView({ parent, state: EditorState.create({ doc: '' }) });
   }
 
@@ -303,6 +303,8 @@ export class Editor {
           return true;
         },
       }),
+      // Viewers can read, select and search, but their keystrokes never reach the document.
+      this.readOnly ? EditorState.readOnly.of(true) : [],
       yCollab(text, this.awareness, { undoManager }),
     ];
   }

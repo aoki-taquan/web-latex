@@ -13,6 +13,8 @@ export interface HistoryHost {
   current: () => Map<string, string>;
   /** Put a file back to the given content (creating it when it no longer exists). */
   restore: (path: string, content: string) => boolean;
+  /** False for viewers: they can look at old versions but not bring them back. */
+  canRestore: boolean;
 }
 
 /** Browse saved versions, see what changed since, and bring files back. */
@@ -67,7 +69,7 @@ export async function openHistory(host: HistoryHost): Promise<void> {
     });
     flush();
     const restoreBtn =
-      then !== undefined
+      then !== undefined && host.canRestore
         ? h('button', {
             class: 'btn primary small',
             onclick: () => {

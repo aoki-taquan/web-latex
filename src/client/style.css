@@ -28,7 +28,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #151816;
     --surface: #1c201e;
     --panel: #222725;
@@ -1012,7 +1012,7 @@ a:focus-visible,
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --flash: #4a4320;
   }
 }
@@ -1449,4 +1449,153 @@ kbd {
   .conn[data-state='ok'] {
     display: none;
   }
+}
+
+/* the same dark palette when chosen explicitly in the display settings */
+:root[data-theme='dark'] {
+  --bg: #151816;
+  --surface: #1c201e;
+  --panel: #222725;
+  --border: #343a37;
+  --text: #e4e8e5;
+  --muted: #939c96;
+  --accent: #2f9e77;
+  --accent-hover: #38b287;
+  --accent-soft: #1f3a30;
+  --danger: #ef6f61;
+  --warning: #e0a84a;
+  --line-active: #232826;
+  --selection: #2c4a3f;
+  --selection-match: #2a3530;
+  --pdf-bg: #0f1110;
+  --shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+
+  --tok-command: #6cb8e0;
+  --tok-atom: #c79be8;
+  --tok-comment: #7c8780;
+  --tok-string: #e0b06a;
+  --tok-bracket: #a9b2ac;
+  --tok-builtin: #6fd0a8;
+  --flash: #4a4320;
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+/* roles */
+.role-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 9px;
+  background: var(--warning);
+  color: #fff;
+  white-space: nowrap;
+}
+
+.project.readonly .write {
+  display: none !important;
+}
+
+.project.readonly .project-name {
+  pointer-events: none;
+}
+
+/* share dialog */
+.share-link {
+  display: flex;
+  gap: 8px;
+}
+
+.share-link input {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.share h3 {
+  margin: 18px 0 8px;
+  font-size: 13px;
+}
+
+.share .select {
+  width: 100%;
+}
+
+.members {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.members li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.members .email {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.members .select,
+.member-add .select {
+  width: auto;
+  height: 30px;
+}
+
+.member-add {
+  display: flex;
+  gap: 8px;
+}
+
+.member-add input {
+  flex: 1;
+}
+
+/* search in project */
+.search-result {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.search-result.active {
+  background: var(--accent-soft);
+}
+
+.search-result .where {
+  color: var(--muted);
+}
+
+.search-result .snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-result mark {
+  background: var(--flash);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.prefs label {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
 }

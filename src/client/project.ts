@@ -13,6 +13,7 @@ import {
   type AssetRef,
   type BuildState,
   type Engine,
+  type Role,
 } from '../shared/protocol';
 import { clear, confirmDialog, downloadBlob, h, promptDialog, showMenu, toast, type MenuItem } from './dom';
 import { Editor } from './editor';
@@ -20,6 +21,9 @@ import { PdfView, type PdfPoint } from './pdfview';
 import { hintFor, parseLog, type Problem } from './logparse';
 import { openPalette } from './palette';
 import { openHistory } from './history';
+import { openSearch } from './search';
+import { openShare } from './share';
+import { openPrefs } from './prefs';
 import { colorFor, store, type User } from './storage';
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -39,13 +43,16 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       h(
         'div',
         { class: 'center-message' },
-        h('h1', null, info.status === 404 ? 'プロジェクトが見つかりません' : '読み込みに失敗しました'),
-        h('p', { class: 'muted' }, 'URL が正しいか確認してください。'),
+        h('h1', null, info.status === 404 ? 'プロジェクトが見つかりません' : info.status === 403 ? 'このプロジェクトへのアクセス権がありません' : '読み込みに失敗しました'),
+        h('p', { class: 'muted' }, info.status === 403 ? 'オーナーに招待を依頼してください。' : 'URL が正しいか、削除されていないか確認してください。'),
         h('a', { class: 'btn primary', href: '/' }, 'ホームへ戻る'),
       ),
     );
     return;
   }
+
+  const role = ((await info.json()) as { role: Role }).role;
+  const canEdit = role !== 'view';
 
   // ------------------------------------------------------------- document
   const doc = new Y.Doc();
@@ -65,7 +72,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const connEl = h('span', { class: 'conn', role: 'status' }, '');
   const engineSelect = h(
     'select',
-    { class: 'select', 'aria-label': 'エンジン', title: 'LaTeX エンジン' },
+    { class: 'select', 'aria-label': 'エンジン', title: 'LaTeX エンジン', disabled: !canEdit },
     ...ENGINES.map((e) => h('option', { value: e }, ENGINE_LABELS[e])),
   );
   const compileBtn = h('button', { class: 'btn primary compile', title: 'コンパイル (Ctrl/⌘ + S)' }, 'コンパイル');
@@ -85,8 +92,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       'div',
       { class: 'pane-head' },
       h('span', { class: 'pane-title' }, 'ファイル'),
-      h('button', { class: 'btn icon small', title: '新規ファイル', 'aria-label': '新規ファイル', onclick: () => void createFile() }, '＋'),
-      h('button', { class: 'btn icon small', title: 'アップロード', 'aria-label': 'アップロード', onclick: () => fileInput.click() }, '⤒'),
+      h('button', { class: 'btn icon small write', title: '新規ファイル', 'aria-label': '新規ファイル', onclick: () => void createFile() }, '＋'),
+      h('button', { class: 'btn icon small write', title: 'アップロード', 'aria-label': 'アップロード', onclick: () => fileInput.click() }, '⤒'),
     ),
     treeEl,
     outlineEl,
@@ -136,19 +143,20 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   );
   const app = h(
     'div',
-    { class: 'project', dataset: { view: 'editor' } },
+    { class: 'project' + (canEdit ? '' : ' readonly'), dataset: { view: 'editor' } },
     h(
       'header',
       { class: 'topbar' },
       h('a', { class: 'logo', href: '/', title: 'ホーム' }, 'T'),
       nameInput,
+      canEdit ? null : h('span', { class: 'role-badge', title: 'このプロジェクトは閲覧のみできます' }, '閲覧のみ'),
       connEl,
       h('div', { class: 'spacer' }),
       usersEl,
       shareBtn,
       projectMenuBtn,
       engineSelect,
-      h('div', { class: 'compile-group' }, compileBtn, compileMenuBtn),
+      h('div', { class: 'compile-group write' }, compileBtn, compileMenuBtn),
     ),
     h('div', { class: 'workspace' }, sidebar, splitA, editorPane, splitB, outputPane, loading),
     mobileNav,
@@ -223,6 +231,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     textFiles: () => [...files.keys()].sort(),
     assetFiles: () => [...assets.keys()].sort(),
     onImage: async (file) => {
+      if (!canEdit) return null;
       const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
       const pasted = !file.name || /^image\.\w+$/.test(file.name);
       let name = pasted ? `pasted-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.${ext}` : file.name;
@@ -230,7 +239,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       for (let n = 2; exists(dir + name); n++) name = name.replace(/(-\d+)?(\.\w+)$/, `-${n}$2`);
       return addFile(dir + name, new Uint8Array(await file.arrayBuffer()));
     },
-  });
+  }, !canEdit);
   const pdf = new PdfView(pdfHost);
   pdf.onZoomChange = (label) => (zoomLabel.textContent = label);
   pdf.onPageChange = (page, total) => (pageLabel.textContent = total > 1 ? `${page} / ${total}` : '');
@@ -432,7 +441,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       for (const child of children) {
         const isDir = !!child.children;
         const isCollapsed = isDir && collapsed.has(child.path);
-        const more = h('button', { class: 'row-more', 'aria-label': `${child.name} のメニュー`, title: 'メニュー' }, '⋯');
+        const more = h('button', { class: 'row-more' + (isDir ? ' write' : ''), 'aria-label': `${child.name} のメニュー`, title: 'メニュー' }, '⋯');
         more.addEventListener('click', (e) => {
           e.stopPropagation();
           showMenu(more, isDir ? folderMenu(child.path) : fileMenu(child.path));
@@ -455,7 +464,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
             .map((p) => h('span', { class: 'dot', style: `background:${p.color}`, title: `${p.name} が編集中` })),
           more,
         );
-        row.draggable = true;
+        row.draggable = canEdit;
         row.addEventListener('dragstart', (e) => {
           e.dataTransfer?.setData('application/x-wl-path', child.path);
           e.dataTransfer!.effectAllowed = 'move';
@@ -517,6 +526,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   }
 
   function fileMenu(path: string): MenuItem[] {
+    if (!canEdit) return [{ label: 'ダウンロード', action: () => void downloadEntry(path) }];
     const items: MenuItem[] = [{ label: '名前を変更 / 移動', action: () => void renameEntry(path) }];
     if (files.has(path) && /\.(tex|ltx)$/i.test(path) && path !== mainFile()) {
       items.push({ label: 'メインファイルに設定', action: () => settings.set('mainFile', path) });
@@ -789,6 +799,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   };
 
   async function compile(clean = false): Promise<void> {
+    if (!canEdit) return;
     if (isCompiling()) {
       dirty = true;
       return;
@@ -944,6 +955,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     ]);
 
   // ---------------------------------------------------------------- topbar
+  nameInput.readOnly = !canEdit;
   nameInput.addEventListener('change', () => {
     const name = nameInput.value.trim();
     if (name) settings.set('name', name);
@@ -951,27 +963,54 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   });
   nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && nameInput.blur());
   engineSelect.addEventListener('change', () => settings.set('engine', engineSelect.value));
-  shareBtn.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(location.href);
-      toast('共有リンクをコピーしました。このリンクを知っている人は誰でも編集できます。');
-    } catch {
-      await promptDialog({ title: '共有リンク', label: 'このリンクを知っている人は誰でも編集できます。', value: location.href });
-    }
-  };
+  shareBtn.onclick = () => void openShare(api, role);
   projectMenuBtn.onclick = () =>
     showMenu(projectMenuBtn, [
-      { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
-      { label: 'ZIP をインポート', action: () => zipInput.click() },
-      { label: '履歴', action: showHistory },
       { label: 'ファイルをすばやく開く (Ctrl/⌘ + P)', action: quickOpen },
+      { label: 'プロジェクト内を検索 (Ctrl/⌘ + Shift + F)', action: searchProject },
+      { label: '履歴', action: showHistory },
+      { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
+      ...(canEdit ? [{ label: 'ZIP をインポート', action: () => zipInput.click() }] : []),
+      { label: '表示設定', action: openPrefs },
       { label: 'キーボードショートカット', action: showShortcuts },
+      ...(role === 'owner' ? [{ label: 'プロジェクトを削除', danger: true, action: () => void deleteProject() }] : []),
     ]);
+
+  async function deleteProject(): Promise<void> {
+    const name = settings.get('name') ?? '';
+    const typed = await promptDialog({
+      title: 'プロジェクトを削除',
+      label: `すべてのファイル・履歴・PDF が削除され、共同編集者も開けなくなります。元に戻せません。確認のためプロジェクト名「${name}」を入力してください。`,
+      okLabel: '完全に削除',
+    });
+    if (typed === null) return;
+    if (typed.trim() !== name.trim()) return toast('プロジェクト名が一致しません', 'error');
+    leaving = true;
+    const res = await fetch(api, { method: 'DELETE' }).catch(() => null);
+    if (!res?.ok) {
+      leaving = false;
+      return toast('削除できませんでした', 'error');
+    }
+    provider.destroy();
+    location.href = '/';
+  }
+
+  function searchProject(): void {
+    openSearch(
+      () => [...files].map(([path, text]): [string, string] => [path, text.toString()]),
+      (hit) => {
+        select(hit.path);
+        editor.gotoLine(hit.line, hit.column);
+        setView('editor');
+      },
+    );
+  }
 
   function showHistory(): void {
     void openHistory({
       api,
       current: () => new Map([...files].map(([path, text]) => [path, text.toString()])),
+      canRestore: canEdit,
       restore: (path, content) => {
         const existing = files.get(path);
         if (existing) {
@@ -1006,6 +1045,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       [`${mod} + J`, 'カーソル位置を PDF で表示'],
       ['PDF をダブルクリック', '対応するソースの行へ移動'],
       [`${mod} + P`, 'ファイルをすばやく開く'],
+      [`${mod} + Shift + F`, 'プロジェクト内を検索'],
       [`${mod} + F`, '検索と置換'],
       [`${mod} + B / ${mod} + I`, '太字 / 斜体'],
       [`${mod} + /`, 'コメントの切り替え'],
@@ -1026,7 +1066,10 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   }
 
   window.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      searchProject();
+    } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
       e.preventDefault();
       quickOpen();
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -1068,6 +1111,22 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   }
 
   // -------------------------------------------------------------- wiring
+  // The server closes the connection with its own codes when the project goes away under us.
+  let leaving = false;
+  provider.on('connection-close', (event: CloseEvent | null) => {
+    if (leaving || (event?.code !== 4003 && event?.code !== 4004)) return;
+    leaving = true;
+    provider.destroy();
+    root.replaceChildren(
+      h(
+        'div',
+        { class: 'center-message' },
+        h('h1', null, event.code === 4004 ? 'このプロジェクトは削除されました' : 'このプロジェクトへのアクセス権がなくなりました'),
+        h('a', { class: 'btn primary', href: '/' }, 'ホームへ戻る'),
+      ),
+    );
+  });
+
   // Edits are saved as they are typed; say so, and say clearly when they are not reaching the server.
   let online = provider.wsconnected;
   let savedTimer = 0;
@@ -1110,9 +1169,18 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     };
     files.observe(onEntries);
     assets.observe(onEntries);
+    let sharingVersion = settings.get('sharingVersion');
     settings.observe(() => {
       renderSettings();
       renderTree();
+      // The owner changed who may do what: pick up a new role (or the loss of one) right away.
+      if (settings.get('sharingVersion') !== sharingVersion) {
+        sharingVersion = settings.get('sharingVersion');
+        void fetch(`${api}/info`).then(async (res) => {
+          const next = res.ok ? ((await res.json()) as { role: Role }).role : null;
+          if (next !== role && !leaving) location.reload();
+        });
+      }
     });
     build.observe(() => {
       renderBuild();
@@ -1120,14 +1188,14 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       if (!isCompiling() && dirty && autoCompile) void compile();
     });
     doc.on('afterTransaction', (tr: Y.Transaction) => {
-      if (!tr.local || !autoCompile || tr.changed.size === 0) return;
+      if (!tr.local || !autoCompile || !canEdit || tr.changed.size === 0) return;
       clearTimeout(autoTimer);
       autoTimer = window.setTimeout(() => void compile(), 2000);
     });
 
     // First visit to a project that has never been built: show something right away.
     const b = buildState();
-    if ((b.version ?? 0) === 0 && !isCompiling()) void compile();
+    if ((b.version ?? 0) === 0 && !isCompiling() && canEdit) void compile();
     else void loadOutput();
   };
   if (provider.synced) start();

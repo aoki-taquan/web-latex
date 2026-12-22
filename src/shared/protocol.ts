@@ -15,6 +15,16 @@ export interface AssetRef {
   size: number;
 }
 
+export type Role = 'owner' | 'edit' | 'view';
+
+/** Who may open a project besides its owner. Kept outside the Y.Doc so clients cannot edit it. */
+export interface Sharing {
+  /** What anyone who has the link (and passed Cloudflare Access) may do. */
+  link: 'edit' | 'view' | 'none';
+  /** Per-person roles by e-mail address; the higher of this and `link` applies. */
+  members: Record<string, 'edit' | 'view'>;
+}
+
 export const ENGINES = ['pdflatex', 'lualatex', 'xelatex', 'uplatex', 'platex', 'latexmkrc'] as const;
 export type Engine = (typeof ENGINES)[number];
 

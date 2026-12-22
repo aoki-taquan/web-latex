@@ -16,6 +16,8 @@ import {
   type AssetRef,
   type BuildState,
   type Engine,
+  type Role,
+  type Sharing,
   type TemplateId,
 } from '../shared/protocol';
 
@@ -36,7 +38,26 @@ const BLOB_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 interface SocketState {
   /** awareness clientID -> last seen clock, so a dropped socket's cursors can be removed. */
   clients: Record<string, number>;
+  /** Who is on the other end, so permissions can be re-evaluated when sharing changes. */
+  who: Caller;
+  role: Role;
 }
+
+/** The verified user, as the worker passes it along. */
+interface Caller {
+  id: string;
+  email: string;
+  name: string;
+}
+
+interface Owner {
+  id: string;
+  email: string;
+  name: string;
+}
+
+const DEFAULT_SHARING: Sharing = { link: 'edit', members: {} };
+const RANK: Record<Role, number> = { view: 1, edit: 2, owner: 3 };
 
 interface CompileResult {
   ok: boolean;
@@ -54,13 +75,23 @@ interface CompileResult {
  */
 export class ProjectRoom extends DurableObject<Env> {
   private sql: SqlStorage;
-  private doc = new Y.Doc();
+  private doc!: Y.Doc;
   private updateGroups = 0;
   private compiling = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.open();
+    // A fresh instance has no compile in flight, so a "compiling" flag left in the document belongs
+    // to a run that was cut short (eviction, deploy). Clear it or every client would wait on it.
+    if (this.doc.getMap(Y_BUILD).get('status') === 'compiling') {
+      this.setBuild({ status: 'error', message: 'コンパイルが中断されました。もう一度お試しください。', finishedAt: Date.now() });
+    }
+  }
+
+  /** Create the tables if needed and load the document. Also used to start over after a delete. */
+  private open(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS updates (grp INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (grp, idx));
@@ -69,6 +100,8 @@ export class ProjectRoom extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS history_files (hid INTEGER NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY (hid, path));
     `);
+    this.doc = new Y.Doc();
+    this.updateGroups = 0;
     this.loadDoc();
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       this.persistUpdate(update);
@@ -77,11 +110,85 @@ export class ProjectRoom extends DurableObject<Env> {
       syncProtocol.writeUpdate(enc, update);
       this.broadcast(encoding.toUint8Array(enc), origin instanceof WebSocket ? origin : undefined);
     });
-    // A fresh instance has no compile in flight, so a "compiling" flag left in the document belongs
-    // to a run that was cut short (eviction, deploy). Clear it or every client would wait on it.
-    if (this.doc.getMap(Y_BUILD).get('status') === 'compiling') {
-      this.setBuild({ status: 'error', message: 'コンパイルが中断されました。もう一度お試しください。', finishedAt: Date.now() });
+  }
+
+  // ------------------------------------------------------------ permissions
+
+  private get owner(): Owner | null {
+    const raw = this.kvGet('owner');
+    return raw ? (JSON.parse(raw) as Owner) : null;
+  }
+
+  private get sharing(): Sharing {
+    const raw = this.kvGet('sharing');
+    return raw ? (JSON.parse(raw) as Sharing) : DEFAULT_SHARING;
+  }
+
+  /** What this person may do here; null means the project is closed to them. */
+  private roleOf(who: Caller): Role | null {
+    const owner = this.owner;
+    // Projects from before ownership existed stay open to everyone who has the link.
+    if (!owner) return 'edit';
+    if (who.id === owner.id) return 'owner';
+    const sharing = this.sharing;
+    const member = who.email ? sharing.members[who.email.toLowerCase()] : undefined;
+    const link = sharing.link === 'none' ? null : sharing.link;
+    if (member && link) return RANK[member] >= RANK[link] ? member : link;
+    return member ?? link;
+  }
+
+  private caller(request: Request): Caller {
+    const header = (name: string) => decodeURIComponent(request.headers.get(name) ?? '');
+    return { id: header('x-wl-uid'), email: header('x-wl-email'), name: header('x-wl-user') };
+  }
+
+  /** Sharing settings; the list of invited people is only shown to the owner. */
+  private shareInfo(full: boolean): Response {
+    const sharing = this.sharing;
+    return json({ owner: this.owner?.name ?? null, sharing: full ? sharing : { link: sharing.link, members: {} } });
+  }
+
+  private async updateSharing(request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as Partial<Sharing> | null;
+    const link = body?.link;
+    if (link !== 'edit' && link !== 'view' && link !== 'none') return json({ error: '設定が正しくありません' }, 400);
+    const members: Sharing['members'] = {};
+    for (const [email, role] of Object.entries(body?.members ?? {}).slice(0, 200)) {
+      const key = email.trim().toLowerCase();
+      if (/^[^\s@]+@[^\s@]+$/.test(key) && (role === 'edit' || role === 'view')) members[key] = role;
     }
+    this.kvSet('sharing', JSON.stringify({ link, members } satisfies Sharing));
+
+    // Apply the new rules to the people already connected, then tell every client to re-check.
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = ws.deserializeAttachment() as SocketState | null;
+      if (!state) continue;
+      const role = this.roleOf(state.who);
+      if (!role) {
+        this.dropSocket(ws);
+        ws.close(4003, 'access revoked');
+      } else if (role !== state.role) {
+        ws.serializeAttachment({ ...state, role });
+      }
+    }
+    this.doc.transact(() => this.doc.getMap(Y_SETTINGS).set('sharingVersion', Date.now()), 'server');
+    return this.shareInfo(true);
+  }
+
+  /** Remove the project for good: document, files, history, PDF, and its sandbox. */
+  private async deleteProject(): Promise<Response> {
+    const id = this.projectId!;
+    for (const ws of this.ctx.getWebSockets()) ws.close(4004, 'project deleted');
+    if (!this.env.COMPILER_URL) {
+      try {
+        await getContainer(this.env.COMPILER, id).destroy();
+      } catch {
+        /* no sandbox running */
+      }
+    }
+    await this.ctx.storage.deleteAll();
+    this.open();
+    return json({ ok: true });
   }
 
   // ---------------------------------------------------------------- storage
@@ -248,7 +355,7 @@ export class ProjectRoom extends DurableObject<Env> {
   // ------------------------------------------------------------------- RPC
 
   /** Called once by the worker when a project is created. */
-  async init(id: string, name: string, template: TemplateId): Promise<void> {
+  async init(id: string, name: string, template: TemplateId, owner: Owner): Promise<void> {
     if (this.projectId) return;
     const tpl = TEMPLATES[template] ?? TEMPLATES.blank;
     this.doc.transact(() => {
@@ -263,6 +370,8 @@ export class ProjectRoom extends DurableObject<Env> {
       build.set('version', 0);
     });
     this.kvSet('created', String(Date.now()));
+    this.kvSet('owner', JSON.stringify(owner));
+    this.kvSet('sharing', JSON.stringify(DEFAULT_SHARING));
     this.kvSet('id', id);
   }
 
@@ -273,11 +382,29 @@ export class ProjectRoom extends DurableObject<Env> {
     const rest = url.pathname.replace(/^\/api\/projects\/[^/]+/, '') || '/';
     if (!this.projectId) return json({ error: 'プロジェクトが見つかりません' }, 404);
 
-    if (rest === '/ws') return this.handleSocket(request);
+    const who = this.caller(request);
+    const role = this.roleOf(who);
+    if (!role) return json({ error: 'このプロジェクトへのアクセス権がありません' }, 403);
+    const canEdit = RANK[role] >= RANK.edit;
+    const readOnly = () => json({ error: '閲覧のみの権限です' }, 403);
+
+    if (rest === '/ws') return this.handleSocket(request, who, role);
     if (rest === '/info' && request.method === 'GET') {
-      return json({ id: this.projectId, name: this.doc.getMap(Y_SETTINGS).get('name') ?? '' });
+      return json({
+        id: this.projectId,
+        name: this.doc.getMap(Y_SETTINGS).get('name') ?? '',
+        role,
+        owner: this.owner?.name ?? null,
+      });
     }
-    if (rest === '/compile' && request.method === 'POST') return this.handleCompile(request);
+    if (rest === '/share' && request.method === 'GET') return this.shareInfo(role === 'owner');
+    if (rest === '/share' && request.method === 'PUT') {
+      return role === 'owner' ? this.updateSharing(request) : json({ error: 'オーナーだけが変更できます' }, 403);
+    }
+    if (rest === '/' && request.method === 'DELETE') {
+      return role === 'owner' ? this.deleteProject() : json({ error: 'オーナーだけが削除できます' }, 403);
+    }
+    if (rest === '/compile' && request.method === 'POST') return canEdit ? this.handleCompile(request) : readOnly();
     if (rest === '/history' && request.method === 'GET') return this.historyList();
     const snap = rest.match(/^\/history\/(\d+)$/);
     if (snap && request.method === 'GET') return this.historyGet(Number(snap[1]));
@@ -290,7 +417,7 @@ export class ProjectRoom extends DurableObject<Env> {
     }
     const blob = rest.match(/^\/blob\/([^/]+)$/);
     if (blob && BLOB_ID_RE.test(blob[1]) && blob[1] !== PDF_BLOB) {
-      if (request.method === 'PUT') return this.handleUpload(blob[1], request);
+      if (request.method === 'PUT') return canEdit ? this.handleUpload(blob[1], request) : readOnly();
       if (request.method === 'GET') {
         // User uploads are served from the app's origin: never let one run as a document.
         return this.blobResponse(blob[1], contentTypeFor(url.searchParams.get('name') ?? ''), {
@@ -321,14 +448,14 @@ export class ProjectRoom extends DurableObject<Env> {
 
   // ------------------------------------------------------------- WebSocket
 
-  private handleSocket(request: Request): Response {
+  private handleSocket(request: Request, who: Caller, role: Role): Response {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return json({ error: 'expected websocket' }, 426);
     }
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ clients: {} } satisfies SocketState);
+    server.serializeAttachment({ clients: {}, who, role } satisfies SocketState);
 
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MSG_SYNC);
@@ -362,6 +489,9 @@ export class ProjectRoom extends DurableObject<Env> {
       const decoder = decoding.createDecoder(data);
       const type = decoding.readVarUint(decoder);
       if (type === MSG_SYNC) {
+        // Step 1 only asks for our state; anything else carries edits, which viewers may not make.
+        const state = ws.deserializeAttachment() as SocketState | null;
+        if (state?.role === 'view' && decoding.peekVarUint(decoder) !== syncProtocol.messageYjsSyncStep1) return;
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.readSyncMessage(decoder, enc, this.doc, ws);
@@ -379,7 +509,8 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   private trackAwareness(ws: WebSocket, update: Uint8Array): void {
-    const state = (ws.deserializeAttachment() as SocketState | null) ?? { clients: {} };
+    const state = ws.deserializeAttachment() as SocketState | null;
+    if (!state) return;
     const decoder = decoding.createDecoder(update);
     const count = decoding.readVarUint(decoder);
     let changed = false;
