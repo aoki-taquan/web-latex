@@ -1,13 +1,13 @@
 # Compile sandbox for web-latex.
 #
-# TEXLIVE_TAG picks the TeX Live flavour from https://hub.docker.com/r/texlive/texlive
-#   latest-full   : everything (default; needs instance_type standard-2 or larger for the disk)
-#   latest-medium / latest-small / latest-basic : smaller images, fewer packages
-ARG TEXLIVE_TAG=latest-full
+# TEXLIVE_IMAGE is the TeX Live base image (Debian based, from https://hub.docker.com/r/texlive/texlive):
+#   texlive/texlive:latest-full   everything (default; needs instance_type standard-2 or larger for the disk)
+#   texlive/texlive:latest-medium / latest-small / latest-basic   smaller images, fewer packages
+ARG TEXLIVE_IMAGE=texlive/texlive:latest-full
 
 FROM node:22-bookworm-slim AS node
 
-FROM texlive/texlive:${TEXLIVE_TAG}
+FROM ${TEXLIVE_IMAGE}
 
 # The image already ships perl/python (latexmk, pygments). Only a node binary is added for the server.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -17,9 +17,9 @@ ENV PORT=8080 \
     HOME=/work \
     NODE_ENV=production
 
-# tini reaps TeX child processes that outlive a timed-out compile.
+# tini reaps TeX child processes that outlive a timed-out compile; libstdc++ is what the node binary links to.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
+    && apt-get install -y --no-install-recommends tini libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /work/project /app
 COPY server/server.mjs /app/server.mjs

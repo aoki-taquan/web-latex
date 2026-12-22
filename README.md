@@ -59,7 +59,7 @@ npm run deploy
 | `containers[0].instance_type` | `standard-2` | 1 vCPU / 6 GiB / ディスク 12 GB。フルイメージにはこのディスクサイズが必要です |
 | `containers[0].max_instances` | `10` | 同時にコンパイルできるプロジェクト数の上限 |
 
-イメージを小さくしたい場合は `container/Dockerfile` の `TEXLIVE_TAG` を `latest-medium` などに変えてください（その分使えるパッケージは減ります。日本語には `latest-full` が無難です）。
+イメージを小さくしたい場合は `container/Dockerfile` の `TEXLIVE_IMAGE` を `texlive/texlive:latest-medium` などに変えてください（その分使えるパッケージは減ります。日本語には `latest-full` が無難です）。
 
 ### アクセス制限（推奨）
 
