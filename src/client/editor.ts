@@ -383,15 +383,20 @@ export class Editor {
       EditorView.updateListener.of((update) => {
         if (!update.docChanged || !this.ctx.onUserEdit) return;
         const edits: UserEdit[] = [];
-        for (const tr of update.transactions) {
+        update.transactions.forEach((tr, index) => {
           const event = tr.annotation(Transaction.userEvent);
-          if (!event || !tr.docChanged) continue;
-          // Positions must be those of the final document, so only the simple one-transaction case is tracked.
-          if (update.transactions.length > 1) continue;
+          if (!event || !tr.docChanged) return;
           tr.changes.iterChanges((fromA, toA, fromB, toB) => {
-            edits.push({ from: fromB, to: toB, deleted: tr.startState.sliceDoc(fromA, toA), forward: event === 'delete.forward' });
+            // Positions are reported in the final document: carry them through whatever came after.
+            let from = fromB;
+            let to = toB;
+            for (const later of update.transactions.slice(index + 1)) {
+              from = later.changes.mapPos(from, 1);
+              to = Math.max(from, later.changes.mapPos(to, -1));
+            }
+            edits.push({ from, to, deleted: tr.startState.sliceDoc(fromA, toA), forward: event === 'delete.forward' });
           });
-        }
+        });
         if (edits.length) this.ctx.onUserEdit(edits);
       }),
       EditorView.domEventHandlers({
