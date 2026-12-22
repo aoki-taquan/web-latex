@@ -24,6 +24,7 @@ import { openHistory } from './history';
 import { openSearch } from './search';
 import { openShare } from './share';
 import { openPrefs } from './prefs';
+import { countWords } from './wordcount';
 import { colorFor, store, type User } from './storage';
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -88,6 +89,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const projectMenuBtn = h('button', { class: 'btn icon', 'aria-label': 'プロジェクトメニュー', title: 'メニュー' }, '⋯');
   const shareBtn = h('button', { class: 'btn' }, '共有');
 
+  const titleEl = h('h1', { class: 'sr-only' }, 'プロジェクト');
   const treeEl = h('div', { class: 'tree', role: 'tree' });
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true });
   const zipInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true });
@@ -95,7 +97,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const outlineEl = h('div', { class: 'outline', hidden: true }, h('div', { class: 'pane-head' }, h('span', { class: 'pane-title' }, 'アウトライン')), outlineList);
   const sidebar = h(
     'aside',
-    { class: 'sidebar' },
+    { class: 'sidebar', 'aria-label': 'ファイル' },
     h(
       'div',
       { class: 'pane-head' },
@@ -114,11 +116,11 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const previewHost = h('div', { class: 'preview-host', hidden: true });
   const presenceEl = h('span', { class: 'presence' });
   const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
-  const editorPane = h('section', { class: 'editor-pane' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, showInPdfBtn), editorHost, previewHost);
+  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, showInPdfBtn), editorHost, previewHost);
 
-  const pdfTab = h('button', { class: 'tab active' }, 'PDF');
-  const logTab = h('button', { class: 'tab' }, 'ログ');
-  const statusEl = h('span', { class: 'build-status' });
+  const pdfTab = h('button', { class: 'tab active', role: 'tab', 'aria-selected': 'true' }, 'PDF');
+  const logTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false' }, 'ログ');
+  const statusEl = h('span', { class: 'build-status', role: 'status' });
   const zoomLabel = h('button', { class: 'btn small zoom-label', title: '幅に合わせる' }, '幅に合わせる');
   const zoomOut = h('button', { class: 'btn icon small', 'aria-label': '縮小', title: '縮小' }, '−');
   const zoomIn = h('button', { class: 'btn icon small', 'aria-label': '拡大', title: '拡大' }, '＋');
@@ -126,13 +128,13 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const pageLabel = h('span', { class: 'page-label muted' });
   const pdfTools = h('div', { class: 'pdf-tools' }, pageLabel, zoomOut, zoomLabel, zoomIn, pdfDownload);
   const staleEl = h('div', { class: 'stale', hidden: true, role: 'status' });
-  const pdfHost = h('div', { class: 'pdf-host' });
+  const pdfHost = h('div', { class: 'pdf-host', tabIndex: 0, role: 'region', 'aria-label': 'PDF プレビュー' });
   const pdfEmpty = h('div', { class: 'empty' }, 'まだ PDF がありません。「コンパイル」を押してください。');
-  const logHost = h('div', { class: 'log-host', hidden: true });
+  const logHost = h('div', { class: 'log-host', hidden: true, tabIndex: 0, role: 'region', 'aria-label': 'コンパイルログ' });
   const outputPane = h(
     'section',
-    { class: 'output-pane' },
-    h('div', { class: 'pane-head' }, h('div', { class: 'tabs' }, pdfTab, logTab), statusEl, pdfTools),
+    { class: 'output-pane', 'aria-label': '出力' },
+    h('div', { class: 'pane-head' }, h('div', { class: 'tabs', role: 'tablist', 'aria-label': '出力の表示' }, pdfTab, logTab), statusEl, pdfTools),
     staleEl,
     pdfHost,
     pdfEmpty,
@@ -144,7 +146,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const loading = h('div', { class: 'loading' }, '接続中…');
   const mobileNav = h(
     'nav',
-    { class: 'mobile-tabs' },
+    { class: 'mobile-tabs', 'aria-label': '表示の切り替え' },
     ...(['files', 'editor', 'output'] as const).map((view) =>
       h('button', { dataset: { view }, onclick: () => setView(view) }, { files: 'ファイル', editor: 'エディタ', output: 'PDF' }[view]),
     ),
@@ -155,7 +157,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     h(
       'header',
       { class: 'topbar' },
-      h('a', { class: 'logo', href: '/', title: 'ホーム' }, 'T'),
+      h('a', { class: 'logo', href: '/', title: 'ホーム', 'aria-label': 'ホームへ戻る' }, 'T'),
+      titleEl,
       nameInput,
       canEdit ? null : h('span', { class: 'role-badge', title: 'このプロジェクトは閲覧のみできます' }, '閲覧のみ'),
       connEl,
@@ -166,7 +169,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       engineSelect,
       h('div', { class: 'compile-group write' }, compileBtn, compileMenuBtn),
     ),
-    h('div', { class: 'workspace' }, sidebar, splitA, editorPane, splitB, outputPane, loading),
+    h('main', { class: 'workspace' }, sidebar, splitA, editorPane, splitB, outputPane, loading),
     mobileNav,
   );
   root.replaceChildren(app);
@@ -892,6 +895,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   function showOutputTab(tab: 'pdf' | 'log'): void {
     outputTab = tab;
     pdfTab.classList.toggle('active', tab === 'pdf');
+    pdfTab.setAttribute('aria-selected', String(tab === 'pdf'));
+    logTab.setAttribute('aria-selected', String(tab === 'log'));
     logTab.classList.toggle('active', tab === 'log');
     logHost.hidden = tab !== 'log';
     pdfHost.hidden = tab !== 'pdf' || !pdf.hasDocument;
@@ -905,6 +910,9 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   function renderLog(log: string, output: string): void {
     problems = parseLog(log || output);
     clear(logHost);
+    if (problems.length === 0 && (log || output)) {
+      logHost.append(h('p', { class: 'log-clean' }, '✓ エラーや警告はありません。'));
+    }
     if (problems.length > 0) {
       const list = h('ul', { class: 'problems' });
       for (const p of problems) {
@@ -931,8 +939,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       }
       logHost.append(list);
     }
-    if (log) logHost.append(h('h3', { class: 'log-title' }, 'TeX ログ'), h('pre', { class: 'log' }, log));
-    if (output) logHost.append(h('h3', { class: 'log-title' }, 'latexmk の出力'), h('pre', { class: 'log' }, output));
+    if (log) logHost.append(h('h2', { class: 'log-title' }, 'TeX ログ'), h('pre', { class: 'log' }, log));
+    if (output) logHost.append(h('h2', { class: 'log-title' }, 'latexmk の出力'), h('pre', { class: 'log' }, output));
     if (!log && !output) logHost.append(h('p', { class: 'muted pad' }, 'ログはまだありません。'));
     applyProblems();
   }
@@ -1000,6 +1008,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       { label: '履歴', action: showHistory },
       { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
       ...(canEdit ? [{ label: 'ZIP をインポート', action: () => zipInput.click() }] : []),
+      { label: '文字数を数える', action: showWordCount },
       { label: '表示設定', action: openPrefs },
       { label: 'キーボードショートカット', action: showShortcuts },
       ...(role === 'owner' ? [{ label: 'プロジェクトを削除', danger: true, action: () => void deleteProject() }] : []),
@@ -1022,6 +1031,34 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     }
     provider.destroy();
     location.href = '/';
+  }
+
+  function showWordCount(): void {
+    const rows = [...files]
+      .filter(([path]) => /\.(tex|ltx)$/i.test(path))
+      .map(([path, text]) => ({ path, ...countWords(text.toString()) }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const total = rows.reduce((sum, r) => ({ words: sum.words + r.words, chars: sum.chars + r.chars }), { words: 0, chars: 0 });
+    const fmt = (n: number) => n.toLocaleString('ja-JP');
+    const line = (label: string, r: { words: number; chars: number }, strong = false) =>
+      h('tr', null, h(strong ? 'th' : 'td', { scope: strong ? 'row' : undefined }, label), h('td', { class: 'num' }, fmt(r.words)), h('td', { class: 'num' }, fmt(r.chars)));
+    const dialog = h(
+      'dialog',
+      { class: 'dialog' },
+      h('h2', null, '文字数'),
+      h(
+        'table',
+        { class: 'count-table' },
+        h('thead', null, h('tr', null, h('th', null, 'ファイル'), h('th', { class: 'num' }, '語数'), h('th', { class: 'num' }, '文字数'))),
+        h('tbody', null, ...rows.map((r) => line(r.path, r)), line('合計', total, true)),
+      ),
+      h('p', { class: 'muted', style: 'font-size:12px' }, '本文のおおよその数です。コマンド・数式・コメントは除き、日本語は 1 文字を 1 語として数えます。'),
+      h('div', { class: 'dialog-actions' }, h('button', { class: 'btn primary', onclick: () => dialog.close() }, '閉じる')),
+    );
+    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('click', (e) => e.target === dialog && dialog.close());
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   function searchProject(): void {
@@ -1073,6 +1110,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       [`${mod} + S / ${mod} + Enter`, 'コンパイル'],
       [`${mod} + J`, 'カーソル位置を PDF で表示'],
       ['PDF をダブルクリック', '対応するソースの行へ移動'],
+      [`${mod} + ホイール / ピンチ`, 'PDF を拡大・縮小'],
       ['ファイル一覧で ↑ ↓ / F2 / Delete', '移動 / 名前変更 / 削除'],
       [`${mod} + P`, 'ファイルをすばやく開く'],
       [`${mod} + Shift + F`, 'プロジェクト内を検索'],

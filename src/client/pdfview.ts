@@ -31,6 +31,26 @@ export class PdfView {
 
   constructor(private container: HTMLElement) {
     container.append(this.pages);
+    // Ctrl/Cmd + wheel (and trackpad pinch, which browsers report the same way) zooms the PDF, not the page.
+    let wheel = 0;
+    container.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        wheel += e.deltaY;
+        if (Math.abs(wheel) < 40) return;
+        this.setZoom(wheel < 0 ? 1 : -1);
+        wheel = 0;
+      },
+      { passive: false },
+    );
+    container.addEventListener('keydown', (e) => {
+      if (e.target !== container) return;
+      if (e.key === '+' || e.key === '=') this.setZoom(1);
+      else if (e.key === '-') this.setZoom(-1);
+      else if (e.key === '0') this.setZoom(0);
+    });
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) if (entry.isIntersecting) void this.renderPage(entry.target as HTMLElement);

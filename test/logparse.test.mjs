@@ -65,3 +65,10 @@ test('project search is case-insensitive and reports line and column', () => {
   assert.deepEqual(hits.map((h) => [h.path, h.line, h.column]), [['a.tex', 2, 4], ['b.tex', 1, 0]]);
   assert.equal(searchFiles([['a.tex', 'x']], 'x').length, 0);
 });
+
+import { countWords } from '../src/client/wordcount.ts';
+
+test('word count skips preamble, commands, maths and comments', () => {
+  const src = '\\documentclass{article}\n\\title{Ignored}\n\\begin{document}\nHello brave \\textbf{new} world $x^2$ % not this\n\\section{Intro}\n日本語です\n\\end{document}\n';
+  assert.deepEqual(countWords(src), { words: 5 + 5, chars: 'Hellobravenewworld'.length + 'Intro'.length + 5 });
+});

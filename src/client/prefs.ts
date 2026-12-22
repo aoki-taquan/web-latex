@@ -4,9 +4,11 @@ import { store } from './storage';
 interface Prefs {
   theme: 'system' | 'light' | 'dark';
   fontSize: number;
+  wrap: boolean;
+  spellcheck: boolean;
 }
 
-const DEFAULTS: Prefs = { theme: 'system', fontSize: 14 };
+const DEFAULTS: Prefs = { theme: 'system', fontSize: 14, wrap: true, spellcheck: false };
 
 export function loadPrefs(): Prefs {
   return { ...DEFAULTS, ...store.get<Partial<Prefs>>('wl:prefs', {}) };
@@ -25,6 +27,7 @@ export function openPrefs(): void {
   const update = () => {
     store.set('wl:prefs', prefs);
     applyPrefs(prefs);
+    window.dispatchEvent(new Event('wl:prefs'));
   };
   const theme = h(
     'select',
@@ -44,12 +47,22 @@ export function openPrefs(): void {
     sizeLabel.textContent = `${prefs.fontSize}px`;
     update();
   });
+  const toggle = (key: 'wrap' | 'spellcheck') => {
+    const box = h('input', { type: 'checkbox', checked: prefs[key] });
+    box.addEventListener('change', () => {
+      prefs[key] = box.checked;
+      update();
+    });
+    return box;
+  };
   const dialog = h(
     'dialog',
     { class: 'dialog prefs' },
     h('h2', null, '表示設定'),
     h('label', null, 'テーマ', theme, h('span')),
     h('label', null, 'エディタの文字', size, sizeLabel),
+    h('label', null, '長い行を折り返す', h('span'), toggle('wrap')),
+    h('label', null, 'スペルチェック', h('span', { class: 'muted', style: 'font-size:12px' }, 'ブラウザの機能を使います'), toggle('spellcheck')),
     h('p', { class: 'muted' }, 'この設定はこのブラウザにだけ保存されます。'),
     h('div', { class: 'dialog-actions' }, h('button', { class: 'btn primary', onclick: () => dialog.close() }, '閉じる')),
   );

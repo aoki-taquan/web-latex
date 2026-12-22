@@ -1,5 +1,5 @@
 import { basicSetup } from 'codemirror';
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, keymap, type Command, type DecorationSet } from '@codemirror/view';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { indentWithTab } from '@codemirror/commands';
@@ -15,6 +15,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { tags as t } from '@lezer/highlight';
 import { yCollab } from 'y-codemirror.next';
 import * as Y from 'yjs';
+import { loadPrefs } from './prefs';
 import type { Awareness } from 'y-protocols/awareness';
 
 const highlight = HighlightStyle.define([
@@ -230,6 +231,20 @@ export class Editor {
 
   constructor(parent: HTMLElement, private awareness: Awareness, private ctx: EditorContext, private readOnly = false) {
     this.view = new EditorView({ parent, state: EditorState.create({ doc: '' }) });
+    // Display settings apply to the open file at once, without losing the cursor or undo history.
+    window.addEventListener('wl:prefs', () => {
+      if (this.current) this.view.dispatch({ effects: this.display.reconfigure(this.displayExtensions()) });
+    });
+  }
+
+  private display = new Compartment();
+
+  private displayExtensions(): Extension[] {
+    const prefs = loadPrefs();
+    return [
+      prefs.wrap ? EditorView.lineWrapping : [],
+      EditorView.contentAttributes.of({ 'aria-label': 'ソースコード', spellcheck: String(prefs.spellcheck) }),
+    ];
   }
 
   private insertImages(files: File[], pos: number): void {
@@ -274,7 +289,7 @@ export class Editor {
       ),
       keymap.of([indentWithTab]),
       basicSetup,
-      EditorView.lineWrapping,
+      this.display.of(this.displayExtensions()),
       theme,
       syntaxHighlighting(highlight),
       lintGutter(),

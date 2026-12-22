@@ -12,7 +12,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
   );
   const createBtn = h('button', { class: 'btn primary', type: 'submit' }, '新規プロジェクト');
   const zipInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true });
-  const zipBtn = h('button', { class: 'btn', type: 'button', title: 'Overleaf などからダウンロードした ZIP をそのまま取り込めます', onclick: () => zipInput.click() }, 'ZIP から作成');
+  const zipBtn = h('button', { class: 'btn small', type: 'button', title: 'Overleaf などからダウンロードした ZIP をそのまま取り込めます', onclick: () => zipInput.click() }, 'ZIP から作成');
   zipInput.addEventListener('change', async () => {
     const file = zipInput.files?.[0];
     zipInput.value = '';
@@ -37,7 +37,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       zipBtn.textContent = 'ZIP から作成';
     }
   });
-  const form = h('form', { class: 'create' }, nameInput, templateSelect, createBtn, zipBtn, zipInput);
+  const form = h('form', { class: 'create' }, nameInput, templateSelect, createBtn, zipInput);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     createBtn.disabled = true;
@@ -138,7 +138,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         ),
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
-      h('section', { class: 'card' }, h('h2', null, 'プロジェクトを作成'), form),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), zipBtn), form),
       h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), list),
     ),
   );
