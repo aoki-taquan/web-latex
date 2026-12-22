@@ -1,0 +1,44 @@
+// Run with: npm test   (Node strips the TypeScript types on import.)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseLog } from '../src/client/logparse.ts';
+import { isTextPath, normalizePath } from '../src/shared/protocol.ts';
+
+test('file:line errors are extracted with the offending command', () => {
+  const log = ['./main.tex:29: Undefined control sequence.', 'l.29 \\undefinedcmd', '', ''].join('\n');
+  assert.deepEqual(parseLog(log), [
+    { level: 'error', file: 'main.tex', line: 29, message: 'Undefined control sequence. \\undefinedcmd' },
+  ]);
+});
+
+test('warnings and box messages are reported once', () => {
+  const log = [
+    "LaTeX Warning: Reference `fig:a' on page 1 undefined on input line 12.",
+    "LaTeX Warning: Reference `fig:a' on page 1 undefined on input line 12.",
+    'Overfull \\hbox (12.0pt too wide) in paragraph at lines 40--42',
+    'Package hyperref Warning: Token not allowed in a PDF string (Unicode):',
+    '(hyperref)                removing `math shift\' on input line 7.',
+  ].join('\n');
+  const problems = parseLog(log);
+  assert.equal(problems.length, 3);
+  assert.equal(problems[0].line, 12);
+  assert.equal(problems[1].line, 40);
+  assert.match(problems[2].message, /removing `math shift'/);
+  assert.equal(problems[2].line, 7);
+});
+
+test('paths are normalised and traversal is refused', () => {
+  assert.equal(normalizePath(' ./figures//plot.png '), 'figures/plot.png');
+  assert.equal(normalizePath('a\\b.tex'), 'a/b.tex');
+  assert.equal(normalizePath('../secret'), null);
+  assert.equal(normalizePath('a/../../b'), null);
+  assert.equal(normalizePath(''), null);
+});
+
+test('text vs binary detection', () => {
+  assert.ok(isTextPath('main.tex'));
+  assert.ok(isTextPath('latexmkrc'));
+  assert.ok(isTextPath('refs.bib'));
+  assert.ok(!isTextPath('figures/a.PNG'));
+  assert.ok(!isTextPath('paper.pdf'));
+});

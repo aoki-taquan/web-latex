@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "web-latex",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    // Upper bound for a single compile, in seconds.
+    "COMPILE_TIMEOUT_SEC": "300"
+    // Local development without Docker: point at `npm run dev:compiler` via .dev.vars
+    //   COMPILER_URL=http://127.0.0.1:8080
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "ProjectRoom" },
+      { "name": "COMPILER", "class_name": "LatexCompiler" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectRoom", "LatexCompiler"] }],
+  "containers": [
+    {
+      "class_name": "LatexCompiler",
+      "image": "./container/Dockerfile",
+      "image_build_context": "./container",
+      // Full TeX Live is several GB: standard-2 = 1 vCPU / 6 GiB RAM / 12 GB disk.
+      "instance_type": "standard-2",
+      // One container per project that is compiling; raise for more simultaneous projects.
+      "max_instances": 10
+    }
+  ],
+  "observability": { "enabled": true }
+}

@@ -1,2 +1,117 @@
 # web-latex
-Cloudflare Containersを活用したクラウド上のLaTeX環境
+
+Cloudflare Containers を活用した、ブラウザで動く LaTeX 共同編集環境（Overleaf 風）。
+
+- **リアルタイム共同編集** — URL を共有するだけ。相手のカーソルと選択範囲が見えます（Yjs / CRDT）
+- **制限の緩い LaTeX** — TeX Live フル、`-shell-escape` 有効、コンテナからのネットワークアクセス可、タイムアウト 5 分（変更可）
+- **エンジン** — pdfLaTeX / LuaLaTeX / XeLaTeX / upLaTeX / pLaTeX（dvipdfmx）/ プロジェクトの `latexmkrc` に従う
+- **latexmk** による自動再実行（BibTeX / Biber / 索引など）と差分ビルド
+- ファイルツリー、画像などバイナリのアップロード、ZIP インポート / エクスポート
+- PDF プレビュー（pdf.js）、ログからエラー行へジャンプ、自動コンパイル
+- ライト / ダークテーマ、モバイル表示
+
+## 構成
+
+```
+ブラウザ ──HTTP/WebSocket──▶ Worker ──▶ ProjectRoom (Durable Object, プロジェクトごと)
+ CodeMirror 6 + Yjs                      ├─ Y.Doc を SQLite に保存、WebSocket (hibernation) で中継
+ pdf.js                                  ├─ バイナリファイルと最新の PDF / ログを保存
+                                         └─▶ LatexCompiler (Container, プロジェクトごと)
+                                              TeX Live + latexmk を実行する小さな HTTP サーバー
+```
+
+| パス | 役割 |
+| --- | --- |
+| `src/worker/index.ts` | ルーティング、プロジェクト作成、任意のパスワード保護 |
+| `src/worker/room.ts` | `ProjectRoom`: 共同編集の同期・永続化・コンパイル制御 |
+| `src/worker/compiler.ts` | `LatexCompiler`: コンテナのライフサイクル |
+| `container/` | コンテナイメージ（`Dockerfile`）とコンパイルサーバー（`server/server.mjs`） |
+| `src/client/` | フロントエンド（Vite + TypeScript、フレームワークなし） |
+| `src/shared/protocol.ts` | Worker とブラウザで共有する定義 |
+
+プロジェクト全体は 1 つの Y.Doc です。テキストファイルは `Y.Text`、バイナリは Durable Object の SQLite に保存し Y.Doc からは ID で参照します。コンパイル結果の状態も Y.Doc に書くので、誰かがコンパイルすると全員の PDF が更新されます。
+
+コンテナはプロジェクトごとに 1 つ起動し、ビルドディレクトリを保持するので 2 回目以降は差分ビルドになります。15 分コンパイルが無いとスリープします（スリープ後の最初のコンパイルはコールドスタート + フルビルド）。
+
+## デプロイ
+
+必要なもの: Workers 有料プラン（Containers の利用条件）、ローカルの Docker（イメージのビルド用）、Node.js 22+。
+
+```bash
+npm install
+```
+
+```bash
+npx wrangler login
+```
+
+```bash
+npm run deploy
+```
+
+初回はイメージ（TeX Live フルで数 GB）のビルドとプッシュに時間がかかります。デプロイ直後はコンテナのプロビジョニングに数分かかることがあります。
+
+### 設定（`wrangler.jsonc`）
+
+| 項目 | 既定値 | 説明 |
+| --- | --- | --- |
+| `vars.COMPILE_TIMEOUT_SEC` | `300` | 1 回のコンパイルの上限秒数 |
+| `containers[0].instance_type` | `standard-2` | 1 vCPU / 6 GiB / ディスク 12 GB。フルイメージにはこのディスクサイズが必要です |
+| `containers[0].max_instances` | `10` | 同時にコンパイルできるプロジェクト数の上限 |
+
+イメージを小さくしたい場合は `container/Dockerfile` の `TEXLIVE_TAG` を `latest-medium` などに変えてください（その分使えるパッケージは減ります。日本語には `latest-full` が無難です）。
+
+### アクセス制限（推奨）
+
+既定では**認証がありません**。URL を知っていれば誰でもプロジェクトを作成・編集・コンパイルできます。公開する場合は次のどちらかを設定してください。
+
+- 共有パスワード: 設定すると API 全体がパスワード必須になります。
+
+  ```bash
+  npx wrangler secret put ACCESS_PASSWORD
+  ```
+
+- もしくは Cloudflare Access をこの Worker のドメインに設定する。
+
+プロジェクトの URL（`/p/<ランダムな ID>`）自体が編集権限です。アカウントや閲覧専用リンクはありません。「最近開いたプロジェクト」はブラウザの localStorage に保存されます。
+
+## 開発
+
+Docker がある場合（本番と同じくコンテナでコンパイル）:
+
+```bash
+npm run dev
+```
+
+Docker 無しで動かす場合は、ローカルに TeX Live + latexmk を入れ、コンパイルサーバーを直接起動します。
+
+```bash
+echo 'COMPILER_URL=http://127.0.0.1:8080' > .dev.vars
+```
+
+```bash
+WORK_ROOT=/tmp/web-latex-work npm run dev:compiler
+```
+
+```bash
+npm run dev:local
+```
+
+その他:
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm test
+```
+
+## LaTeX 環境について
+
+- 作業ディレクトリはプロジェクトのルート。`latexmk` を `-interaction=nonstopmode -file-line-error -synctex=1 -f -shell-escape` で実行します。エラーがあっても可能な限り PDF を出力します。
+- `openin_any` / `openout_any` は `a`（制限なし）。minted、gnuplot、`\write18` などが使えます。
+- プロジェクトに `latexmkrc`（または `.latexmkrc`）を置くと読み込まれます。エンジンで「latexmkrc に従う」を選ぶと、エンジン指定も `latexmkrc` に任せます。
+- 1 ファイルあたりのアップロード上限は 95 MB です。
+
+コンテナはプロジェクト単位のサンドボックスですが、同じプロジェクトの編集者は互いに任意コマンドを実行できる前提です。信頼できる相手とだけ URL を共有してください。
