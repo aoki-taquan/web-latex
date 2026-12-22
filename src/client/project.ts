@@ -118,11 +118,14 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     doc,
     me: { name: user.name, color },
     canEdit,
+    tracking: () => settings.get('trackChanges') === (true as unknown as string),
+    setTracking: (on) => (settings as Y.Map<unknown>).set('trackChanges', on),
+    textOf: (path) => files.get(path),
     reveal: (thread) => {
       if (!files.has(thread.path)) return toast('このコメントのファイルは削除されています', 'error');
       select(thread.path);
-      const range = review.locate(thread);
-      if (range) editor.gotoIndex(range.from);
+      const at = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(thread.start), doc);
+      if (at) editor.gotoIndex(at.index);
       setView('editor');
     },
     onUnread: (count) => reviewBtn.replaceChildren('レビュー', ...(count ? [h('span', { class: 'count' }, String(count))] : [])),
@@ -130,9 +133,10 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     markSeen: (at) => store.set(`wl:chat:${id}`, at),
   });
   const refreshMarks = () => {
-    if (selected && files.has(selected)) editor.setMarks(review.ranges(selected));
+    if (selected && files.has(selected)) editor.setMarks(review.marks(selected));
   };
   review.threads.observe(() => refreshMarks());
+  review.changes.observe(() => refreshMarks());
   reviewBtn.onclick = () => review.toggle();
   const addComment = async () => {
     const text = selected ? files.get(selected) : undefined;
@@ -168,10 +172,12 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const editorHost = h('div', { class: 'editor-host' });
   const previewHost = h('div', { class: 'preview-host', hidden: true });
   const presenceEl = h('span', { class: 'presence' });
+  const trackingEl = h('button', { class: 'tracking', hidden: true, title: '編集は提案として記録されます。クリックで一覧を開きます。' }, '変更を記録中');
   const symbolBtn = h('button', { class: 'btn icon small write', title: '記号を挿入', 'aria-label': '記号を挿入' }, 'Ω');
   const commentBtn = h('button', { class: 'btn small write', title: '選択した部分にコメント (Ctrl/⌘ + Alt + M)' }, 'コメント');
   const showInPdfBtn = h('button', { class: 'btn small', title: 'カーソル位置を PDF で表示 (Ctrl/⌘ + J)' }, 'PDF で表示 →');
-  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
+  const editorPane = h('section', { class: 'editor-pane', 'aria-label': 'エディタ' }, h('div', { class: 'pane-head' }, pathEl, presenceEl, trackingEl, symbolBtn, commentBtn, showInPdfBtn), editorHost, previewHost);
+  trackingEl.onclick = () => review.toggle(true, 'changes');
   symbolBtn.onclick = () => openSymbols((command) => editor.insert(command));
   commentBtn.onclick = () => void addComment();
 
@@ -279,6 +285,13 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     onCompile: () => void compile(),
     onShowInPdf: () => void showInPdf(),
     onThread: (threadId) => review.focusThread(threadId),
+    onUserEdit: (edits) => {
+      if (!canEdit || settings.get('trackChanges') !== (true as unknown as string)) return;
+      const path = selected;
+      const text = path ? files.get(path) : undefined;
+      // Wait until the edit itself has reached the shared document, then anchor the suggestion to it.
+      if (path && text) queueMicrotask(() => text === editor.openText && review.record(path, text, edits));
+    },
     labels: () => scan(/\\label\{([^{}]+)\}/g, /\.(tex|ltx)$/i),
     citations: () => {
       const out: { key: string; detail?: string }[] = [];
@@ -673,11 +686,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
         if (text) {
           const content = text.toString();
           // Comments are anchored inside the text that is about to be replaced: note where they are.
-          const anchors = new Map<string, { from: number; to: number }>();
-          for (const t of review.threads.values()) {
-            const range = t.path === from ? review.locate(t) : null;
-            if (range) anchors.set(t.id, range);
-          }
+          const anchors = review.anchors(from);
           files.delete(from);
           const fresh = new Y.Text(content);
           files.set(to, fresh);
@@ -1297,6 +1306,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     document.title = name ? `${name} — web-latex` : 'web-latex';
     engineSelect.value = (ENGINES as readonly string[]).includes(settings.get('engine') ?? '') ? (settings.get('engine') as Engine) : 'pdflatex';
     pdfDownload.download = `${safeName(name)}.pdf`;
+    trackingEl.hidden = settings.get('trackChanges') !== (true as unknown as string);
   }
 
   // -------------------------------------------------------------- wiring

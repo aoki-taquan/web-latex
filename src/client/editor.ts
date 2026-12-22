@@ -1,6 +1,6 @@
 import { basicSetup } from 'codemirror';
-import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state';
-import { Decoration, EditorView, keymap, type Command, type DecorationSet } from '@codemirror/view';
+import { Compartment, EditorSelection, EditorState, Prec, Transaction, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Decoration, EditorView, WidgetType, keymap, type Command, type DecorationSet } from '@codemirror/view';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { indentWithTab } from '@codemirror/commands';
 import {
@@ -52,6 +52,8 @@ const theme = EditorView.theme({
   '.cm-diagnostic-error': { borderLeftColor: 'var(--danger)' },
   '.cm-diagnostic-warning': { borderLeftColor: 'var(--warning)' },
   '.cm-comment': { backgroundColor: 'var(--comment)', borderBottom: '2px solid var(--comment-line)', cursor: 'pointer' },
+  '.cm-tc-insert': { backgroundColor: 'var(--tc-insert)', borderBottom: '2px solid var(--tc-insert-line)' },
+  '.cm-tc-delete': { backgroundColor: 'var(--tc-delete)', borderBottom: 'none', color: 'var(--danger)', textDecoration: 'line-through', padding: '0 2px', borderRadius: '2px', whiteSpace: 'pre-wrap' },
   '.cm-flash-line': { backgroundColor: 'var(--flash) !important' },
   '&.cm-focused': { outline: 'none' },
 });
@@ -61,6 +63,35 @@ export interface Mark {
   id: string;
   from: number;
   to: number;
+  /** A comment, or a tracked insertion or deletion waiting for review. */
+  kind: 'comment' | 'insert' | 'delete';
+  /** For deletions: the text that was removed. */
+  text?: string;
+}
+
+/** One edit the local user just made, in positions of the document after the edit. */
+export interface UserEdit {
+  from: number;
+  to: number;
+  deleted: string;
+  forward: boolean;
+}
+
+class DeletedWidget extends WidgetType {
+  constructor(private id: string, private text: string) {
+    super();
+  }
+  override eq(other: DeletedWidget): boolean {
+    return other.id === this.id && other.text === this.text;
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement('span');
+    el.className = 'cm-tc-delete cm-comment';
+    el.setAttribute('data-thread', this.id);
+    el.title = '削除の提案';
+    el.textContent = this.text.length > 80 ? this.text.slice(0, 80) + '…' : this.text;
+    return el;
+  }
 }
 const setMarks = StateEffect.define<Mark[]>();
 const markField = StateField.define<DecorationSet>({
@@ -72,9 +103,13 @@ const markField = StateField.define<DecorationSet>({
       const length = tr.state.doc.length;
       value = Decoration.set(
         effect.value
-          .filter((m) => m.from < m.to && m.to <= length)
-          .sort((a, b) => a.from - b.from)
-          .map((m) => Decoration.mark({ class: 'cm-comment', attributes: { 'data-thread': m.id } }).range(m.from, m.to)),
+          .filter((m) => m.to <= length && (m.kind === 'delete' ? true : m.from < m.to))
+          .map((m) =>
+            m.kind === 'delete'
+              ? Decoration.widget({ widget: new DeletedWidget(m.id, m.text ?? ''), side: 1 }).range(m.from)
+              : Decoration.mark({ class: m.kind === 'insert' ? 'cm-tc-insert cm-comment' : 'cm-comment', attributes: { 'data-thread': m.id } }).range(m.from, m.to),
+          ),
+        true,
       );
     }
     return value;
@@ -124,6 +159,8 @@ const PACKAGES = [
 export interface EditorContext {
   /** A commented stretch of text was clicked. */
   onThread?: (id: string) => void;
+  /** The local user changed the text. */
+  onUserEdit?: (edits: UserEdit[]) => void;
   onCompile: () => void;
   /** Show where the cursor is in the PDF. */
   onShowInPdf: () => void;
@@ -332,6 +369,21 @@ export class Editor {
     return [
       this.keys.of(this.keyExtensions()),
       markField,
+      // Report what the local user typed or removed (not what arrives from collaborators).
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged || !this.ctx.onUserEdit) return;
+        const edits: UserEdit[] = [];
+        for (const tr of update.transactions) {
+          const event = tr.annotation(Transaction.userEvent);
+          if (!event || !tr.docChanged) continue;
+          // Positions must be those of the final document, so only the simple one-transaction case is tracked.
+          if (update.transactions.length > 1) continue;
+          tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+            edits.push({ from: fromB, to: toB, deleted: tr.startState.sliceDoc(fromA, toA), forward: event === 'delete.forward' });
+          });
+        }
+        if (edits.length) this.ctx.onUserEdit(edits);
+      }),
       EditorView.domEventHandlers({
         click: (event) => {
           const id = (event.target as HTMLElement).closest?.('.cm-comment')?.getAttribute('data-thread');

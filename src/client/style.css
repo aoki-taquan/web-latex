@@ -1012,6 +1012,9 @@ a:focus-visible,
 :root {
   --flash: #fff3bf;
   --comment: #ffe9a8;
+  --tc-insert: #d3f2dc;
+  --tc-insert-line: #2f9e55;
+  --tc-delete: #fde0dc;
   --comment-line: #d9a400;
 }
 
@@ -1019,8 +1022,14 @@ a:focus-visible,
   :root:not([data-theme='light']) {
     --flash: #4a4320;
   --comment: #4d4217;
+  --tc-insert: #1d4429;
+  --tc-insert-line: #3fb366;
+  --tc-delete: #4a2320;
   --comment-line: #c79a1e;
     --comment: #4d4217;
+  --tc-insert: #1d4429;
+  --tc-insert-line: #3fb366;
+  --tc-delete: #4a2320;
     --comment-line: #c79a1e;
   }
 }
@@ -1947,4 +1956,40 @@ kbd {
   .recent li .btn.small {
     opacity: 1;
   }
+}
+
+/* tracked changes */
+.tracking {
+  border: none;
+  border-radius: 9px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--tc-insert);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.track-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.thread-quote .quote.insert {
+  background: var(--tc-insert);
+  border-left-color: var(--tc-insert-line);
+}
+
+.thread-quote .quote.delete {
+  background: var(--tc-delete);
+  border-left-color: var(--danger);
+  text-decoration: line-through;
 }

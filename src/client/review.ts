@@ -30,7 +30,26 @@ export interface Thread {
   replies: Reply[];
 }
 
+/** An edit made while changes are being tracked, waiting to be accepted or rejected. */
+export interface Change {
+  id: string;
+  path: string;
+  kind: 'insert' | 'delete';
+  start: unknown;
+  /** Insertions: where the added text ends. */
+  end?: unknown;
+  /** Deletions: the removed text, so a rejection can put it back. */
+  text?: string;
+  name: string;
+  color: string;
+  at: number;
+}
+
 export interface ReviewHost {
+  /** Whether edits are currently recorded as suggestions (a project-wide setting). */
+  tracking: () => boolean;
+  setTracking: (on: boolean) => void;
+  textOf: (path: string) => Y.Text | undefined;
   doc: Y.Doc;
   me: { name: string; color: string };
   canEdit: boolean;
@@ -49,17 +68,19 @@ const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toStrin
 export function createReview(host: ReviewHost) {
   const chat = host.doc.getArray<ChatMessage>('chat');
   const threads = host.doc.getMap<Thread>('comments');
-  let tab: 'chat' | 'comments' = 'chat';
+  const changes = host.doc.getMap<Change>('changes');
+  let tab: 'chat' | 'comments' | 'changes' = 'chat';
   let showResolved = false;
 
   const chatTab = h('button', { class: 'tab active', role: 'tab', 'aria-selected': 'true' }, 'チャット');
   const commentsTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false' }, 'コメント');
+  const changesTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false' }, '変更');
   const body = h('div', { class: 'review-body' });
   const closeBtn = h('button', { class: 'btn icon small', 'aria-label': 'パネルを閉じる', title: '閉じる' }, '×');
   const panel = h(
     'aside',
     { class: 'review', hidden: true, 'aria-label': 'チャットとコメント' },
-    h('div', { class: 'pane-head' }, h('div', { class: 'tabs', role: 'tablist' }, chatTab, commentsTab), h('span', { class: 'spacer' }), closeBtn),
+    h('div', { class: 'pane-head' }, h('div', { class: 'tabs', role: 'tablist' }, chatTab, commentsTab, changesTab), h('span', { class: 'spacer' }), closeBtn),
     body,
   );
 
@@ -146,6 +167,72 @@ export function createReview(host: ReviewHost) {
     body.replaceChildren(list, ...(toggle ? [h('div', { class: 'thread-foot' }, toggle)] : []));
   }
 
+  const pos = (value: unknown): number | null =>
+    Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(value), host.doc)?.index ?? null;
+  const rel = (text: Y.Text, index: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, index));
+
+  function locateChange(c: Change): { from: number; to: number } | null {
+    const from = pos(c.start);
+    const to = c.kind === 'insert' ? pos(c.end) : from;
+    return from === null || to === null ? null : { from, to: Math.max(from, to) };
+  }
+
+  /** Accepting keeps the document as it is; rejecting undoes the edit. */
+  function settle(c: Change, accept: boolean): void {
+    host.doc.transact(() => {
+      const text = host.textOf(c.path);
+      const range = locateChange(c);
+      if (!accept && text && range) {
+        if (c.kind === 'insert') text.delete(range.from, range.to - range.from);
+        else text.insert(range.from, c.text ?? '');
+      }
+      changes.delete(c.id);
+    });
+  }
+
+  function renderChanges(): void {
+    const all = [...changes.values()].sort((a, b) => a.path.localeCompare(b.path) || (locateChange(a)?.from ?? 0) - (locateChange(b)?.from ?? 0));
+    const toggle = h('input', { type: 'checkbox', checked: host.tracking(), disabled: !host.canEdit });
+    toggle.addEventListener('change', () => host.setTracking(toggle.checked));
+    const list = h('div', { class: 'thread-list' });
+    list.append(
+      h('label', { class: 'track-toggle' }, toggle, h('span', null, h('strong', null, '変更を記録する'), h('br'), h('span', { class: 'muted' }, 'オンの間、全員の編集が提案として残り、あとから承認・却下できます。'))),
+    );
+    if (all.length === 0) list.append(h('p', { class: 'muted pad' }, '確認待ちの変更はありません。'));
+    for (const c of all) {
+      const text = host.textOf(c.path);
+      const range = locateChange(c);
+      const content = c.kind === 'insert' ? (text && range ? text.toString().slice(range.from, range.to) : '') : (c.text ?? '');
+      list.append(
+        h(
+          'div',
+          { class: 'thread', dataset: { id: c.id } },
+          h(
+            'button',
+            { class: 'thread-quote', title: 'この場所へ移動', onclick: () => host.reveal({ path: c.path, start: c.start } as Thread) },
+            h('span', { class: 'muted' }, `${c.path} · ${c.kind === 'insert' ? '追加' : '削除'}`),
+            h('span', { class: 'quote ' + c.kind }, content.replace(/\s+/g, ' ').slice(0, 160) || '（空）'),
+          ),
+          h('div', { class: 'thread-entry' }, h('strong', { style: `color:${c.color}` }, c.name), ' ', h('span', { class: 'muted' }, time.format(c.at))),
+          host.canEdit
+            ? h('div', { class: 'thread-actions' }, h('button', { class: 'btn small primary', onclick: () => settle(c, true) }, '承認'), h('button', { class: 'btn small', onclick: () => settle(c, false) }, '却下'))
+            : null,
+        ),
+      );
+    }
+    const foot =
+      host.canEdit && all.length > 1
+        ? h(
+            'div',
+            { class: 'thread-foot' },
+            h('button', { class: 'link', onclick: () => all.forEach((c) => settle(c, true)) }, 'すべて承認'),
+            ' · ',
+            h('button', { class: 'link', onclick: () => [...all].reverse().forEach((c) => settle(c, false)) }, 'すべて却下'),
+          )
+        : null;
+    body.replaceChildren(list, ...(foot ? [foot] : []));
+  }
+
   function render(): void {
     chatTab.classList.toggle('active', tab === 'chat');
     commentsTab.classList.toggle('active', tab === 'comments');
@@ -153,12 +240,25 @@ export function createReview(host: ReviewHost) {
     commentsTab.setAttribute('aria-selected', String(tab === 'comments'));
     const open = [...threads.values()].filter((t) => !t.resolved).length;
     commentsTab.replaceChildren('コメント', ...(open ? [h('span', { class: 'count' }, String(open))] : []));
+    changesTab.classList.toggle('active', tab === 'changes');
+    changesTab.setAttribute('aria-selected', String(tab === 'changes'));
+    changesTab.replaceChildren('変更', ...(changes.size ? [h('span', { class: 'count' }, String(changes.size))] : []));
     if (tab === 'chat') renderChat();
-    else renderComments();
+    else if (tab === 'comments') renderComments();
+    else renderChanges();
   }
 
   chatTab.onclick = () => ((tab = 'chat'), render());
   commentsTab.onclick = () => ((tab = 'comments'), render());
+  changesTab.onclick = () => ((tab = 'changes'), render());
+  changes.observe(() => open() && render());
+  // The text of a suggestion grows as its author keeps typing: keep the list current.
+  let refresh = 0;
+  host.doc.on('afterTransaction', (tr: Y.Transaction) => {
+    if (!open() || tab !== 'changes' || changes.size === 0 || tr.changed.size === 0) return;
+    clearTimeout(refresh);
+    refresh = window.setTimeout(() => open() && tab === 'changes' && renderChanges(), 250);
+  });
   closeBtn.onclick = () => api.toggle(false);
   chat.observe(() => {
     if (open() && tab === 'chat') renderChat();
@@ -172,7 +272,8 @@ export function createReview(host: ReviewHost) {
   const api = {
     panel,
     threads,
-    toggle(show = panel.hidden, which?: 'chat' | 'comments'): void {
+    changes,
+    toggle(show = panel.hidden, which?: 'chat' | 'comments' | 'changes'): void {
       panel.hidden = !show;
       if (which) tab = which;
       if (show) render();
@@ -199,13 +300,62 @@ export function createReview(host: ReviewHost) {
       threads.set(thread.id, thread);
       api.toggle(true, 'comments');
     },
-    /** Where each open thread on this file currently sits. */
-    ranges(path: string): { id: string; from: number; to: number }[] {
-      const out: { id: string; from: number; to: number }[] = [];
+    /** Everything to highlight in this file: open comments and tracked changes. */
+    marks(path: string): { id: string; from: number; to: number; kind: 'comment' | 'insert' | 'delete'; text?: string }[] {
+      const out: { id: string; from: number; to: number; kind: 'comment' | 'insert' | 'delete'; text?: string }[] = [];
       for (const t of threads.values()) {
         if (t.path !== path || t.resolved) continue;
         const range = api.locate(t);
-        if (range && range.to > range.from) out.push({ id: t.id, ...range });
+        if (range && range.to > range.from) out.push({ id: t.id, kind: 'comment', ...range });
+      }
+      for (const c of changes.values()) {
+        if (c.path !== path) continue;
+        const range = locateChange(c);
+        if (range) out.push({ id: c.id, kind: c.kind, text: c.text, ...range });
+      }
+      return out;
+    },
+    /** Turn what the local user just did into suggestions. Positions are those after the edit. */
+    record(path: string, text: Y.Text, edits: { from: number; to: number; deleted: string; forward: boolean }[]): void {
+      host.doc.transact(() => {
+        for (const edit of edits) {
+          const mine = [...changes.values()].filter((c) => c.path === path && c.name === host.me.name);
+          const located = mine.map((c) => ({ c, range: locateChange(c) })).filter((x) => x.range) as { c: Change; range: { from: number; to: number } }[];
+          // Edits inside text this person added under tracking are just part of that suggestion.
+          const own = located.find((x) => x.c.kind === 'insert' && x.range.from <= edit.from && edit.to <= x.range.to && (x.range.to > x.range.from || edit.to === edit.from));
+          if (edit.deleted && !own) {
+            // Deleting character by character grows one suggestion rather than making many.
+            const neighbour = located.find((x) => x.c.kind === 'delete' && x.range.from === edit.from);
+            if (neighbour) {
+              const joined = edit.forward ? (neighbour.c.text ?? '') + edit.deleted : edit.deleted + (neighbour.c.text ?? '');
+              changes.set(neighbour.c.id, { ...neighbour.c, text: joined.slice(0, 20000), at: Date.now() });
+            } else {
+              const id = newId();
+              changes.set(id, { id, path, kind: 'delete', start: rel(text, edit.from), text: edit.deleted.slice(0, 20000), name: host.me.name, color: host.me.color, at: Date.now() });
+            }
+          }
+          if (edit.to > edit.from && !own) {
+            const id = newId();
+            changes.set(id, { id, path, kind: 'insert', start: rel(text, edit.from), end: rel(text, edit.to), name: host.me.name, color: host.me.color, at: Date.now() });
+          }
+        }
+        // An insertion whose text has since been removed again is no longer a change.
+        for (const c of [...changes.values()]) {
+          const range = c.kind === 'insert' && c.path === path ? locateChange(c) : null;
+          if (range && range.to <= range.from) changes.delete(c.id);
+        }
+      });
+    },
+    /** Where the comments and changes of a file are, before its text is replaced by a copy. */
+    anchors(path: string): Map<string, { from: number; to: number }> {
+      const out = new Map<string, { from: number; to: number }>();
+      for (const t of threads.values()) {
+        const range = t.path === path ? api.locate(t) : null;
+        if (range) out.set(t.id, range);
+      }
+      for (const c of changes.values()) {
+        const range = c.path === path ? locateChange(c) : null;
+        if (range) out.set(c.id, range);
       }
       return out;
     },
@@ -230,9 +380,14 @@ export function createReview(host: ReviewHost) {
             : {}),
         });
       }
+      for (const c of [...changes.values()]) {
+        if (c.path !== from) continue;
+        const range = positions.get(c.id);
+        changes.set(c.id, { ...c, path: to, ...(range ? { start: rel(text, range.from), ...(c.kind === 'insert' ? { end: rel(text, range.to) } : {}) } : {}) });
+      }
     },
     focusThread(id: string): void {
-      api.toggle(true, 'comments');
+      api.toggle(true, changes.has(id) ? 'changes' : 'comments');
       const card = panel.querySelector<HTMLElement>(`.thread[data-id="${id}"]`);
       card?.scrollIntoView({ block: 'nearest' });
       card?.classList.add('active');
