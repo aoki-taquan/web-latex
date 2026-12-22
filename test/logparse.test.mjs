@@ -72,3 +72,13 @@ test('word count skips preamble, commands, maths and comments', () => {
   const src = '\\documentclass{article}\n\\title{Ignored}\n\\begin{document}\nHello brave \\textbf{new} world $x^2$ % not this\n\\section{Intro}\n日本語です\n\\end{document}\n';
   assert.deepEqual(countWords(src), { words: 5 + 5, chars: 'Hellobravenewworld'.length + 'Intro'.length + 5 });
 });
+
+test('table cells keep their place in the source', async () => {
+  const { parseTable } = await import('../src/client/table.ts');
+  const body = '\\hline\nName & Qty \\\\ % header\n\\hline\nApple \\& pear & \\textbf{3} \\\\[2pt]\n\\multicolumn{2}{l}{Total} \\\\\n\\hline\n';
+  const rows = parseTable(body);
+  assert.deepEqual(rows.map((r) => r.map((c) => c.text)), [['Name', 'Qty'], ['Apple & pear', '3'], ['Total']]);
+  assert.equal(body.slice(rows[1][0].from, rows[1][0].to), 'Apple \\& pear');
+  assert.deepEqual(rows[1].map((c) => c.plain), [true, false]);
+  assert.equal(rows[2][0].span, 2);
+});

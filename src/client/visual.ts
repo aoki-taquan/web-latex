@@ -1,4 +1,5 @@
 import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
+import { parseTable } from './table';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 
 // Maths rendering is sizeable and only wanted in the visual mode: loaded on first use.
@@ -64,7 +65,7 @@ const FIGURE = /\\includegraphics(?:\[[^\]]*\])?\{([^}\n]+)\}/g;
 const TABLE = /\\begin\{tabular\}(?:\[[^\]]*\])?\{[^\n]*?\}\s*\n([\s\S]*?)\\end\{tabular\}/g;
 const mathReady = StateEffect.define<null>();
 
-/** A read-only picture of a tabular environment; clicking it brings the source back for editing. */
+/** A tabular environment shown as a table. Plain cells are edited in place; the rest via the source. */
 class TableWidget extends WidgetType {
   constructor(private body: string) {
     super();
@@ -72,32 +73,114 @@ class TableWidget extends WidgetType {
   override eq(other: TableWidget): boolean {
     return other.body === this.body;
   }
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'cm-v-table';
-    wrap.title = 'クリックで LaTeX のソースを編集';
     const table = document.createElement('table');
-    const rows = this.body
-      .replace(/(^|[^\\])%.*$/gm, '$1')
-      .replace(/\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\}|cmidrule(\([^)]*\))?\{[^}]*\})/g, '')
-      .split(/\\\\(?:\[[^\]]*\])?/)
-      .map((row) => row.trim())
-      .filter(Boolean);
-    rows.forEach((row, index) => {
+    // The table element outlives edits to its cells (see updateDOM), so it carries the current source.
+    const live = wrap as unknown as HTMLElement & { wlBody: string };
+    live.wlBody = this.body;
+    const editable = view.state.facet(EditorView.editable);
+    // Where this table's body starts in the document, found afresh at the time of each edit.
+    const bodyStart = (): number | null => {
+      const text = view.state.doc.toString();
+      const at = text.indexOf(live.wlBody, Math.max(0, view.posAtDOM(wrap) - 1));
+      return at < 0 ? null : at;
+    };
+    const showSource = () => {
+      const at = bodyStart();
+      if (at !== null) view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+      view.focus();
+    };
+    parseTable(this.body).forEach((row, r) => {
       const tr = table.insertRow();
-      for (const cell of row.split(/(?<!\\)&/)) {
-        const td = document.createElement(index === 0 ? 'th' : 'td');
-        const multi = /\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}/.exec(cell);
-        if (multi) td.colSpan = Number(multi[1]);
-        td.textContent = (multi ? multi[2] : cell).replace(/\\(textbf|textit|emph|texttt|mathrm)\{([^}]*)\}/g, '$2').replace(/\\([&%$#_])/g, '$1').trim();
+      row.forEach((first, c) => {
+        // Offsets and text as they are now, not as they were when the table was drawn.
+        const now = () => parseTable(live.wlBody)[r]?.[c] ?? first;
+        const cell = first;
+        const td = document.createElement(r === 0 ? 'th' : 'td');
+        td.colSpan = cell.span;
+        td.textContent = cell.text;
+        if (cell.plain && editable) {
+          td.className = 'cm-v-cell';
+          td.tabIndex = 0;
+          // A real text field does the editing: the editor around it then leaves the keys alone.
+          const edit = () => {
+            if (td.querySelector('input')) return;
+            const input = document.createElement('input');
+            const before = now().text;
+            input.value = before;
+            input.size = Math.max(4, before.length + 2);
+            input.setAttribute('aria-label', 'セルの内容');
+            let cancelled = false;
+            input.addEventListener('blur', () => {
+              const target = now();
+              const value = cancelled ? target.text : input.value.replace(/\s+/g, ' ').trim();
+              td.textContent = value;
+              if (value === target.text) return;
+              const at = bodyStart();
+              if (at === null) return;
+              const insert = value.replace(/([&%$#_])/g, '\\$1') || ' ';
+              view.dispatch({ changes: { from: at + target.from, to: at + target.to, insert }, userEvent: 'input.type' });
+            });
+            input.addEventListener('keydown', (e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter' || e.key === 'Escape') {
+                e.preventDefault();
+                cancelled = e.key === 'Escape';
+                input.blur();
+              }
+            });
+            td.replaceChildren(input);
+            input.focus();
+            input.select();
+          };
+          td.addEventListener('mousedown', (e) => {
+            if (e.target === td) e.preventDefault();
+            edit();
+          });
+          td.addEventListener('keydown', (e) => e.key === 'Enter' && e.target === td && (e.preventDefault(), edit()));
+        } else {
+          td.title = 'クリックで LaTeX のソースを編集';
+          td.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            showSource();
+          });
+        }
         tr.append(td);
-      }
+      });
     });
-    wrap.append(table);
+    const source = document.createElement('button');
+    source.type = 'button';
+    source.className = 'cm-v-table-source';
+    source.textContent = 'ソースを編集';
+    source.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      showSource();
+    });
+    wrap.append(table, source);
     return wrap;
   }
+  /** Keep the same table element when only cell text changed, so a cell being edited is not lost. */
+  override updateDOM(dom: HTMLElement): boolean {
+    const live = dom as HTMLElement & { wlBody: string };
+    const before = parseTable(live.wlBody);
+    const after = parseTable(this.body);
+    const same = before.length === after.length && before.every((row, r) => row.length === after[r].length && row.every((cell, c) => cell.plain === after[r][c].plain && cell.span === after[r][c].span));
+    if (!same) return false;
+    live.wlBody = this.body;
+    const rows = dom.querySelectorAll('tr');
+    after.forEach((row, r) =>
+      row.forEach((cell, c) => {
+        const td = rows[r]?.children[c];
+        if (td && !td.querySelector('input') && td.textContent !== cell.text) td.textContent = cell.text;
+      }),
+    );
+    return true;
+  }
+  // Typing and clicking inside the table belong to its cells, not to the editor around it.
   override ignoreEvent(): boolean {
-    return false;
+    return true;
   }
 }
 
@@ -225,7 +308,11 @@ export const visualMode = [inlinePlugin, blockField];
 
 export const visualTheme = EditorView.baseTheme({
   '.cm-v-math.cm-v-display': { display: 'block', textAlign: 'center', padding: '8px 0', cursor: 'pointer' },
-  '.cm-v-table': { padding: '6px 0', cursor: 'pointer', fontFamily: 'var(--sans, system-ui, sans-serif)' },
+  '.cm-v-table': { padding: '6px 0', textAlign: 'center', fontFamily: 'var(--sans, system-ui, sans-serif)' },
+  '.cm-v-cell': { cursor: 'text', minWidth: '2.5em' },
+  '.cm-v-cell:focus': { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
+  '.cm-v-cell input': { font: 'inherit', color: 'inherit', background: 'var(--surface)', border: '1px solid var(--accent)', borderRadius: '3px', padding: '0 3px', margin: '-1px -4px', maxWidth: '18em' },
+  '.cm-v-table-source': { marginTop: '4px', border: '0', background: 'none', color: 'var(--muted)', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' },
   '.cm-v-table table': { borderCollapse: 'collapse', margin: '0 auto' },
   '.cm-v-table th, .cm-v-table td': { border: '1px solid var(--border)', padding: '3px 10px', textAlign: 'left' },
   '.cm-v-table th': { background: 'var(--bg)' },
