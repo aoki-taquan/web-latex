@@ -7,6 +7,8 @@ export interface ProjectEntry {
   openedAt: number;
   archived: boolean;
   tags: string[];
+  /** When the owner put it in the trash, if they did. */
+  trashedAt: number | null;
 }
 
 /**
@@ -22,13 +24,17 @@ export class UserDirectory extends DurableObject<Env> {
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, opened_at INTEGER NOT NULL)',
     );
-    for (const column of ["archived INTEGER NOT NULL DEFAULT 0", "tags TEXT NOT NULL DEFAULT '[]'"]) {
+    for (const column of ["archived INTEGER NOT NULL DEFAULT 0", "tags TEXT NOT NULL DEFAULT '[]'", 'trashed_at INTEGER NOT NULL DEFAULT 0']) {
       try {
         this.sql.exec(`ALTER TABLE projects ADD COLUMN ${column}`);
       } catch {
         /* already there */
       }
     }
+  }
+
+  async setTrashed(id: string, trashed: boolean): Promise<void> {
+    this.sql.exec('UPDATE projects SET trashed_at = ? WHERE id = ?', trashed ? Date.now() : 0, id);
   }
 
   /** This user's own labels for a project. */
@@ -53,11 +59,11 @@ export class UserDirectory extends DurableObject<Env> {
 
   async list(): Promise<ProjectEntry[]> {
     return this.sql
-      .exec<{ id: string; name: string; opened_at: number; archived: number; tags: string }>(
-        'SELECT id, name, opened_at, archived, tags FROM projects ORDER BY opened_at DESC LIMIT 500',
+      .exec<{ id: string; name: string; opened_at: number; archived: number; tags: string; trashed_at: number }>(
+        'SELECT id, name, opened_at, archived, tags, trashed_at FROM projects ORDER BY opened_at DESC LIMIT 500',
       )
       .toArray()
-      .map((row) => ({ id: row.id, name: row.name, openedAt: row.opened_at, archived: row.archived === 1, tags: JSON.parse(row.tags) as string[] }));
+      .map((row) => ({ id: row.id, name: row.name, openedAt: row.opened_at, archived: row.archived === 1, tags: JSON.parse(row.tags) as string[], trashedAt: row.trashed_at || null }));
   }
 
   async remove(id: string): Promise<void> {

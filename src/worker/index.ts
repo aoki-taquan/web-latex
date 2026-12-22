@@ -103,7 +103,13 @@ export default {
         const info = (await response.clone().json()) as { name?: string };
         ctx.waitUntil(directory.touch(m[1], info.name ?? ''));
       }
-      if (!m[2] && request.method === 'DELETE' && response.ok) ctx.waitUntil(directory.remove(m[1]));
+      if (!m[2] && request.method === 'DELETE' && response.ok) {
+        const gone = !((await response.clone().json()) as { trashed?: boolean }).trashed;
+        ctx.waitUntil(gone ? directory.remove(m[1]) : directory.setTrashed(m[1], true));
+      }
+      if (m[2] === '/restore' && response.ok) ctx.waitUntil(directory.setTrashed(m[1], false));
+      // Someone else's view of a project that went to the trash: drop it from their list.
+      if (m[2] === '/info' && response.status === 410 && ((await response.clone().json()) as { role?: string }).role !== 'owner') ctx.waitUntil(directory.remove(m[1]));
       return response;
     }
 

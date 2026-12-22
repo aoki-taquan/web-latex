@@ -56,6 +56,7 @@ interface Owner {
   name: string;
 }
 
+const TRASH_DAYS = 30;
 const DEFAULT_SHARING: Sharing = { link: 'edit', members: {} };
 const RANK: Record<Role, number> = { view: 1, edit: 2, owner: 3 };
 
@@ -220,6 +221,18 @@ export class ProjectRoom extends DurableObject<Env> {
     }
     this.doc.transact(() => this.doc.getMap(Y_SETTINGS).set('sharingVersion', Date.now()), 'server');
     return json({ ok: true });
+  }
+
+  /** Put the project in the trash: nobody can open it, and it is removed for good after 30 days. */
+  private async trashProject(): Promise<Response> {
+    this.kvSet('trashed', String(Date.now()));
+    for (const ws of this.ctx.getWebSockets()) ws.close(4004, 'project deleted');
+    await this.ctx.storage.setAlarm(Date.now() + TRASH_DAYS * 24 * 60 * 60 * 1000);
+    return json({ ok: true, trashed: true });
+  }
+
+  override async alarm(): Promise<void> {
+    if (this.projectId && this.kvGet('trashed')) await this.deleteProject();
   }
 
   /** Remove the project for good: document, files, history, PDF, and its sandbox. */
@@ -450,6 +463,17 @@ export class ProjectRoom extends DurableObject<Env> {
     const canEdit = RANK[role] >= RANK.edit;
     const readOnly = () => json({ error: '閲覧のみの権限です' }, 403);
 
+    // In the trash: closed to everyone; the owner can bring it back or remove it for good.
+    if (this.kvGet('trashed')) {
+      if (role === 'owner' && rest === '/restore' && request.method === 'POST') {
+        this.sql.exec("DELETE FROM kv WHERE key = 'trashed'");
+        await this.ctx.storage.deleteAlarm();
+        return json({ ok: true });
+      }
+      if (role === 'owner' && rest === '/' && request.method === 'DELETE') return this.deleteProject();
+      return json({ error: 'このプロジェクトはゴミ箱にあります', trashed: true, role, name: this.doc.getMap(Y_SETTINGS).get('name') ?? '' }, 410);
+    }
+
     if (rest === '/ws') return this.handleSocket(request, who, role);
     if (rest === '/info' && request.method === 'GET') {
       return json({
@@ -467,7 +491,8 @@ export class ProjectRoom extends DurableObject<Env> {
       return role === 'owner' ? this.transferOwnership(request, who) : json({ error: 'オーナーだけが変更できます' }, 403);
     }
     if (rest === '/' && request.method === 'DELETE') {
-      return role === 'owner' ? this.deleteProject() : json({ error: 'オーナーだけが削除できます' }, 403);
+      if (role !== 'owner') return json({ error: 'オーナーだけが削除できます' }, 403);
+      return url.searchParams.has('permanent') ? this.deleteProject() : this.trashProject();
     }
     if (rest === '/compile' && request.method === 'POST') return canEdit ? this.handleCompile(request) : readOnly();
     if (rest === '/warm' && request.method === 'POST') {

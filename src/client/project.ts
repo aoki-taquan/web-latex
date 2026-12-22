@@ -64,6 +64,25 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     );
     return;
   }
+  if (info.status === 410) {
+    const state = (await info.json().catch(() => ({}))) as { role?: Role; name?: string };
+    const restore = h('button', { class: 'btn primary' }, '復元する');
+    restore.onclick = async () => {
+      const r = await fetch(`${api}/restore`, { method: 'POST' }).catch(() => null);
+      if (r?.ok) location.reload();
+      else toast('復元できませんでした', 'error');
+    };
+    root.replaceChildren(
+      h(
+        'div',
+        { class: 'center-message' },
+        h('h1', null, 'このプロジェクトはゴミ箱にあります'),
+        h('p', { class: 'muted' }, state.role === 'owner' ? `「${state.name ?? ''}」は 30 日後に完全に削除されます。` : 'オーナーが削除しました。'),
+        h('div', { class: 'empty-actions' }, state.role === 'owner' ? restore : null, h('a', { class: 'btn', href: '/' }, 'ホームへ戻る')),
+      ),
+    );
+    return;
+  }
   if (!info.ok) {
     if (info.status === 403 || info.status === 404) forgetLocalCopy(id);
     root.replaceChildren(
@@ -1165,8 +1184,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     const name = settings.get('name') ?? '';
     const typed = await promptDialog({
       title: 'プロジェクトを削除',
-      label: `すべてのファイル・履歴・PDF が削除され、共同編集者も開けなくなります。元に戻せません。確認のためプロジェクト名「${name}」を入力してください。`,
-      okLabel: '完全に削除',
+      label: `ゴミ箱に移動します。共同編集者は開けなくなり、30 日後に完全に削除されます。それまではホームの「ゴミ箱」から復元できます。確認のためプロジェクト名「${name}」を入力してください。`,
+      okLabel: 'ゴミ箱に移動',
     });
     if (typed === null) return;
     if (typed.trim() !== name.trim()) return toast('プロジェクト名が一致しません', 'error');

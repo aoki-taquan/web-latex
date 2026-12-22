@@ -1,6 +1,6 @@
 import { putHandoff } from './handoff';
 import { TEMPLATES, TEMPLATE_LABELS } from '../shared/protocol';
-import { clear, h, toast, promptDialog } from './dom';
+import { clear, h, toast, promptDialog, confirmDialog } from './dom';
 import type { User } from './storage';
 
 export function showHome(root: HTMLElement, navigate: (path: string) => void, user: User): void {
@@ -86,12 +86,15 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     openedAt: number;
     archived: boolean;
     tags: string[];
+    trashedAt: number | null;
   }
+  let showTrash = false;
   let showArchived = false;
   let activeTag: string | null = null;
   let projects: Project[] | null = null;
   const filter = h('input', { type: 'text', class: 'filter', placeholder: 'プロジェクトを検索…', 'aria-label': 'プロジェクトを検索', hidden: true });
   const list = h('ul', { class: 'recent' });
+  const trashToggle = h('button', { class: 'link', hidden: true, style: 'margin-left:14px', onclick: () => ((showTrash = !showTrash), renderList()) });
   const tagBar = h('div', { class: 'tag-bar', hidden: true, 'aria-label': 'タグで絞り込む' });
   const archiveToggle = h('button', { class: 'link', hidden: true, onclick: () => ((showArchived = !showArchived), renderList()) });
   const relative = new Intl.RelativeTimeFormat('ja', { numeric: 'auto' });
@@ -110,7 +113,38 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     }
     filter.hidden = projects.length < 6;
     const query = filter.value.trim().toLowerCase();
-    const archivedCount = projects.filter((p) => p.archived).length;
+    const trashCount = projects.filter((p) => p.trashedAt).length;
+    if (trashCount === 0) showTrash = false;
+    trashToggle.hidden = trashCount === 0 || showArchived;
+    trashToggle.textContent = showTrash ? '← プロジェクト一覧に戻る' : `ゴミ箱 (${trashCount})`;
+    if (showTrash) {
+      archiveToggle.hidden = true;
+      tagBar.hidden = true;
+      for (const p of projects.filter((x) => x.trashedAt)) {
+        const days = Math.max(0, 30 - Math.floor((Date.now() - p.trashedAt!) / 86_400_000));
+        list.append(
+          h('li', { class: 'trashed' },
+            h('span', { class: 'recent-link' }, h('span', { class: 'recent-name' }, p.name || '無題のプロジェクト'), h('span', { class: 'muted recent-date' }, `あと ${days} 日で完全に削除`)),
+            h('button', { class: 'btn small', onclick: async () => {
+              const r = await fetch(`/api/projects/${p.id}/restore`, { method: 'POST' }).catch(() => null);
+              if (!r?.ok) return toast('復元できませんでした', 'error');
+              p.trashedAt = null;
+              toast(`「${p.name}」を復元しました`);
+              renderList();
+            } }, '復元'),
+            h('button', { class: 'btn small danger', onclick: async () => {
+              if (!(await confirmDialog('完全に削除', `「${p.name}」を完全に削除します。元に戻せません。`, '完全に削除', true))) return;
+              const r = await fetch(`/api/projects/${p.id}?permanent=1`, { method: 'DELETE' }).catch(() => null);
+              if (!r?.ok) return toast('削除できませんでした', 'error');
+              projects = projects!.filter((x) => x.id !== p.id);
+              renderList();
+            } }, '完全に削除'),
+          ),
+        );
+      }
+      return;
+    }
+    const archivedCount = projects.filter((p) => p.archived && !p.trashedAt).length;
     if (archivedCount === 0) showArchived = false;
     archiveToggle.hidden = archivedCount === 0;
     archiveToggle.textContent = showArchived ? '← プロジェクト一覧に戻る' : `アーカイブ (${archivedCount})`;
@@ -122,10 +156,10 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         h('button', { class: 'tag' + (tag === activeTag ? ' active' : ''), 'aria-pressed': String(tag === activeTag), onclick: () => ((activeTag = tag === activeTag ? null : tag), renderList()) }, tag),
       ),
     );
-    const shown = projects.filter((p) => p.archived === showArchived && (!activeTag || p.tags.includes(activeTag)) && p.name.toLowerCase().includes(query));
+    const shown = projects.filter((p) => !p.trashedAt && p.archived === showArchived && (!activeTag || p.tags.includes(activeTag)) && p.name.toLowerCase().includes(query));
     if (shown.length === 0) {
       list.append(
-        h('li', { class: 'muted recent-empty' }, projects.filter((p) => !p.archived).length === 0 && !showArchived && !query ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
+        h('li', { class: 'muted recent-empty' }, projects.filter((p) => !p.archived && !p.trashedAt).length === 0 && !showArchived && !query ? 'まだプロジェクトがありません。上のフォームから作成するか、共有された URL を開いてください。' : '一致するプロジェクトがありません。'),
       );
       return;
     }
@@ -199,7 +233,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
         h('div', { class: 'whoami', title: user.email }, h('span', { class: 'muted' }, 'ログイン中'), h('strong', null, user.name)),
       ),
       h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクトを作成'), h('span', { class: 'create-more' }, zipBtn, githubBtn)), form),
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), tagBar, list, archiveToggle),
+      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'プロジェクト'), filter), tagBar, list, archiveToggle, trashToggle),
     ),
   );
   nameInput.focus();
