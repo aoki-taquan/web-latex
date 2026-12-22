@@ -82,3 +82,17 @@ test('table cells keep their place in the source', async () => {
   assert.deepEqual(rows[1].map((c) => c.plain), [true, false]);
   assert.equal(rows[2][0].span, 2);
 });
+
+test('table rows and columns are added and removed in the source', async () => {
+  const { tableEdit, specEdit } = await import('../src/client/table.ts');
+  const body = '\\hline\nA & B \\\\\n\\hline\n1 & 2 \\\\\n\\hline\n';
+  const apply = (action) => tableEdit(body, action).sort((x, y) => y.from - x.from).reduce((text, e) => text.slice(0, e.from) + e.insert + text.slice(e.to), body);
+  assert.equal(apply('addRow'), '\\hline\nA & B \\\\\n\\hline\n1 & 2 \\\\\n  &   \\\\\n\\hline\n');
+  assert.equal(apply('addColumn'), '\\hline\nA & B &   \\\\\n\\hline\n1 & 2 &   \\\\\n\\hline\n');
+  assert.equal(apply('removeRow'), '\\hline\nA & B \\\\\n\\hline\n');
+  assert.equal(apply('removeColumn'), '\\hline\nA \\\\\n\\hline\n1 \\\\\n\\hline\n');
+  assert.equal(tableEdit('A & \\multicolumn{2}{c}{B} \\\\\n1 & 2 & 3 \\\\', 'addColumn'), null);
+  assert.equal(specEdit('|l|r|', 'addColumn'), '|l|rr|');
+  assert.equal(specEdit('lrr', 'removeColumn'), 'lr');
+  assert.equal(specEdit('p{3cm}', 'removeColumn'), null);
+});

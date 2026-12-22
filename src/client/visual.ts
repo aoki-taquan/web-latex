@@ -1,5 +1,5 @@
 import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state';
-import { parseTable } from './table';
+import { parseTable, specEdit, tableEdit } from './table';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 
 // Maths rendering is sizeable and only wanted in the visual mode: loaded on first use.
@@ -158,7 +158,37 @@ class TableWidget extends WidgetType {
       e.preventDefault();
       showSource();
     });
-    wrap.append(table, source);
+    const tools = document.createElement('div');
+    tools.className = 'cm-v-table-tools';
+    if (editable) {
+      const change = (action: Parameters<typeof tableEdit>[1]) => {
+        const at = bodyStart();
+        const edits = tableEdit(live.wlBody, action);
+        if (at === null || !edits) return;
+        const changes = edits.map((e) => ({ from: at + e.from, to: at + e.to, insert: e.insert }));
+        if (action === 'addColumn' || action === 'removeColumn') {
+          // The column specification sits at the end of the \\begin{tabular}{…} line above the body.
+          const head = view.state.doc.lineAt(at - 1);
+          const m = /\{([^{}]*)\}\s*$/.exec(head.text);
+          const spec = m && specEdit(m[1], action);
+          if (m && spec) changes.unshift({ from: head.from + m.index + 1, to: head.from + m.index + 1 + m[1].length, insert: spec });
+        }
+        view.dispatch({ changes, userEvent: 'input' });
+      };
+      for (const [label, name, action] of [['＋ 行', '行を追加', 'addRow'], ['＋ 列', '列を追加', 'addColumn'], ['− 行', '最後の行を削除', 'removeRow'], ['− 列', '最後の列を削除', 'removeColumn']] as const) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'cm-v-table-source';
+        button.textContent = label;
+        button.title = name;
+        button.setAttribute('aria-label', name);
+        button.addEventListener('mousedown', (e) => e.preventDefault());
+        button.addEventListener('click', () => change(action));
+        tools.append(button);
+      }
+    }
+    tools.append(source);
+    wrap.append(table, tools);
     return wrap;
   }
   /** Keep the same table element when only cell text changed, so a cell being edited is not lost. */
@@ -312,7 +342,8 @@ export const visualTheme = EditorView.baseTheme({
   '.cm-v-cell': { cursor: 'text', minWidth: '2.5em' },
   '.cm-v-cell:focus': { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
   '.cm-v-cell input': { font: 'inherit', color: 'inherit', background: 'var(--surface)', border: '1px solid var(--accent)', borderRadius: '3px', padding: '0 3px', margin: '-1px -4px', maxWidth: '18em' },
-  '.cm-v-table-source': { marginTop: '4px', border: '0', background: 'none', color: 'var(--muted)', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' },
+  '.cm-v-table-tools': { display: 'flex', justifyContent: 'center', gap: '10px', marginTop: '4px' },
+  '.cm-v-table-source': { border: '0', background: 'none', color: 'var(--muted)', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' },
   '.cm-v-table table': { borderCollapse: 'collapse', margin: '0 auto' },
   '.cm-v-table th, .cm-v-table td': { border: '1px solid var(--border)', padding: '3px 10px', textAlign: 'left' },
   '.cm-v-table th': { background: 'var(--bg)' },
