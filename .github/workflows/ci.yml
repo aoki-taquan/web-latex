@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  container:
+    name: Compiler image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The full TeX Live image is several GB; make room on the runner first.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build the image
+        run: docker build -t web-latex-compiler container
+      - name: Image size
+        run: docker image inspect web-latex-compiler --format '{{.Size}}' | awk '{printf "%.2f GB\n", $1/1e9}'
+      - name: Start the container
+        run: |
+          docker run -d --name compiler -p 8080:8080 web-latex-compiler
+          for i in $(seq 30); do curl -sf localhost:8080/ping && break; sleep 1; done
+      - name: Compile with every engine
+        run: node test/container-smoke.mjs
+      - name: Container logs
+        if: always()
+        run: docker logs compiler
