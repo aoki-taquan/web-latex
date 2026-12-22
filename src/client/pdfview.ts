@@ -1,8 +1,17 @@
-import * as pdfjs from 'pdfjs-dist';
+import type * as PdfJs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { clear, h } from './dom';
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+// pdf.js is large and only needed once there is a PDF: load it apart from the editor.
+let pdfjs!: typeof PdfJs;
+let loading: Promise<void> | null = null;
+function loadPdfJs(): Promise<void> {
+  loading ??= import('pdfjs-dist').then((mod) => {
+    pdfjs = mod;
+    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  });
+  return loading;
+}
 
 const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 3];
 
@@ -16,7 +25,7 @@ export interface PdfPoint {
 /** Continuous-scroll PDF viewer. Pages are rendered lazily as they come into view. */
 export class PdfView {
   readonly pages = h('div', { class: 'pdf-pages' });
-  private doc: pdfjs.PDFDocumentProxy | null = null;
+  private doc: PdfJs.PDFDocumentProxy | null = null;
   private zoom = 1; // 1 = fit width
   private observer: IntersectionObserver;
   /** Frees pages that are far from view, so a long document does not keep hundreds of bitmaps alive. */
@@ -96,6 +105,7 @@ export class PdfView {
   }
 
   async load(data: ArrayBuffer): Promise<void> {
+    await loadPdfJs();
     const next = await pdfjs.getDocument({
       data,
       cMapUrl: '/pdfjs/cmaps/',

@@ -1,3 +1,4 @@
+import { putHandoff } from './handoff';
 import { TEMPLATES, TEMPLATE_LABELS } from '../shared/protocol';
 import { clear, h, toast } from './dom';
 import type { User } from './storage';
@@ -28,8 +29,7 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       if (!res.ok) throw new Error(String(res.status));
       const { id } = (await res.json()) as { id: string };
       // Hand the archive to the project screen, which unpacks it once the document is connected.
-      const { importOnOpen } = await import('./project');
-      importOnOpen(file);
+      await putHandoff(id, { zip: file });
       navigate(`/p/${id}`);
     } catch {
       toast('プロジェクトを作成できませんでした', 'error');

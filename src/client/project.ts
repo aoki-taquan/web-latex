@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import {
@@ -24,6 +25,7 @@ import { openHistory } from './history';
 import { openSearch } from './search';
 import { openShare } from './share';
 import { openPrefs } from './prefs';
+import { putHandoff, takeHandoff } from './handoff';
 import { countWords } from './wordcount';
 import { colorFor, store, type User } from './storage';
 
@@ -36,16 +38,31 @@ interface TreeNode {
   children?: Map<string, TreeNode>;
 }
 
-/** A ZIP chosen on the home page, to be unpacked into the project that was just created for it. */
-let pendingImport: File | null = null;
-export function importOnOpen(file: File): void {
-  pendingImport = file;
+function forgetLocalCopy(id: string): void {
+  try {
+    indexedDB.deleteDatabase(`wl:${id}`);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export async function openProject(root: HTMLElement, id: string, user: User): Promise<void> {
   const api = `/api/projects/${id}`;
-  const info = await fetch(`${api}/info`);
+  const info = await fetch(`${api}/info`).catch(() => null);
+  if (!info) {
+    root.replaceChildren(
+      h(
+        'div',
+        { class: 'center-message' },
+        h('h1', null, 'サーバーに接続できません'),
+        h('p', { class: 'muted' }, 'ネットワークを確認して、もう一度お試しください。'),
+        h('button', { class: 'btn primary', onclick: () => location.reload() }, '再読み込み'),
+      ),
+    );
+    return;
+  }
   if (!info.ok) {
+    if (info.status === 403 || info.status === 404) forgetLocalCopy(id);
     root.replaceChildren(
       h(
         'div',
@@ -70,6 +87,11 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   const settings = doc.getMap<string>(Y_SETTINGS);
   const build = doc.getMap<unknown>(Y_BUILD);
   const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/projects/${id}`;
+  // A local copy of the document: edits made while offline survive closing the tab, and are
+  // merged with everyone else's the next time the project is opened with a connection.
+  const local = canEdit ? new IndexeddbPersistence(`wl:${id}`, doc) : null;
+  // Viewers keep nothing on the device, and a copy left from when they could edit is dropped.
+  if (!canEdit) forgetLocalCopy(id);
   const provider = new WebsocketProvider(wsBase, 'ws', doc);
   const awareness = provider.awareness;
   const color = colorFor(user);
@@ -765,16 +787,36 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     }
   }
 
-  async function exportZip(): Promise<void> {
-    toast('ZIP を作成中…');
+  /** A copy of this project's files as a new project of your own; history and sharing are not copied. */
+  async function duplicateProject(): Promise<void> {
+    const name = await promptDialog({ title: 'プロジェクトを複製', label: '新しいプロジェクトの名前', value: `${settings.get('name') ?? ''} のコピー`, okLabel: '複製' });
+    if (!name?.trim()) return;
+    toast('複製しています…');
+    try {
+      const zip = new Blob([(await buildZip()) as BlobPart], { type: 'application/zip' });
+      const res = await fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: name.trim(), template: 'empty' }) });
+      if (!res.ok) throw new Error(String(res.status));
+      const { id: copy } = (await res.json()) as { id: string };
+      await putHandoff(copy, { zip, engine: settings.get('engine') as Engine, mainFile: mainFile() });
+      location.href = `/p/${copy}`;
+    } catch {
+      toast('複製できませんでした', 'error');
+    }
+  }
+
+  async function buildZip(): Promise<Uint8Array> {
     const out: Record<string, Uint8Array> = {};
     for (const [path, text] of files) out[path] = strToU8(text.toString());
     for (const [path, asset] of assets) {
       const res = await fetch(`${api}/blob/${asset.id}`);
       if (res.ok) out[path] = new Uint8Array(await res.arrayBuffer());
     }
-    const zipped = zipSync(out, { level: 6 });
-    downloadBlob(new Blob([zipped as BlobPart], { type: 'application/zip' }), `${safeName(settings.get('name'))}.zip`);
+    return zipSync(out, { level: 6 });
+  }
+
+  async function exportZip(): Promise<void> {
+    toast('ZIP を作成中…');
+    downloadBlob(new Blob([(await buildZip()) as BlobPart], { type: 'application/zip' }), `${safeName(settings.get('name'))}.zip`);
   }
 
   fileInput.addEventListener('change', () => {
@@ -1031,6 +1073,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       { label: '履歴', action: showHistory },
       { label: 'ソースを ZIP でダウンロード', action: () => void exportZip() },
       ...(canEdit ? [{ label: 'ZIP をインポート', action: () => zipInput.click() }] : []),
+      { label: 'プロジェクトを複製', action: () => void duplicateProject() },
       { label: '文字数を数える', action: showWordCount },
       { label: '表示設定', action: openPrefs },
       { label: 'キーボードショートカット', action: showShortcuts },
@@ -1053,6 +1096,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       return toast('削除できませんでした', 'error');
     }
     provider.destroy();
+    await local?.clearData();
     location.href = '/';
   }
 
@@ -1208,6 +1252,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
     if (leaving || (event?.code !== 4003 && event?.code !== 4004)) return;
     leaving = true;
     provider.destroy();
+    // The project is gone or closed to us: do not leave its contents on this device.
+    void local?.clearData();
     root.replaceChildren(
       h(
         'div',
@@ -1242,7 +1288,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
   });
 
   let started = false;
-  const start = () => {
+  const start = async () => {
     if (started) return;
     started = true;
     loading.remove();
@@ -1286,17 +1332,17 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
 
     // First visit to a project that has never been built: show something right away.
     const b = buildState();
-    if (pendingImport && canEdit) {
-      const file = pendingImport;
-      pendingImport = null;
-      void importZip(file).then(() => {
-        select(exists(mainFile()) ? mainFile() : (allPaths()[0] ?? null));
-        if (allPaths().length > 0) void compile();
-      });
+    const handoff = canEdit && allPaths().length === 0 ? await takeHandoff(id) : null;
+    if (handoff) {
+      await importZip(new File([handoff.zip], 'import.zip'));
+      if (handoff.engine) settings.set('engine', handoff.engine);
+      if (handoff.mainFile && exists(handoff.mainFile)) settings.set('mainFile', handoff.mainFile);
+      select(exists(mainFile()) ? mainFile() : (allPaths()[0] ?? null));
+      if (allPaths().length > 0) void compile();
     } else if ((b.version ?? 0) === 0 && !isCompiling() && canEdit && allPaths().length > 0) void compile();
     else void loadOutput();
   };
-  if (provider.synced) start();
+  if (provider.synced) void start();
   else provider.once('sync', start);
 }
 
