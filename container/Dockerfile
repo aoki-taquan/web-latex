@@ -24,8 +24,19 @@ RUN apt-get update \
     && mkdir -p /work/project /app
 COPY server/server.mjs /app/server.mjs
 
-# Warm the LuaTeX font-name cache at build time so the first LuaLaTeX compile is not minutes long.
-RUN (luaotfload-tool --update --quiet || true) && chmod -R a+rwX /work
+# Build the font caches now rather than during someone's first compile in every fresh container:
+# the LuaTeX font-name database, fontconfig's cache (XeLaTeX), and the per-font caches of the default
+# Latin and Japanese fonts, by compiling one small document with each engine.
+RUN (luaotfload-tool --update --quiet || true) \
+    && (fc-cache -f || true) \
+    && mkdir /tmp/warm && cd /tmp/warm \
+    && printf '%s\n' '\documentclass{ltjsarticle}' '\begin{document}' 'warm \textbf{up} \textit{caches} $x$ 日本語\textbf{太字}' '\end{document}' > lua.tex \
+    && printf '%s\n' '\documentclass{article}' '\usepackage{fontspec}' '\begin{document}' 'warm \textbf{up} \textit{caches} \texttt{mono} $x$' '\end{document}' > xe.tex \
+    && (lualatex -interaction=nonstopmode lua.tex > /dev/null || true) \
+    && (lualatex -interaction=nonstopmode -jobname=lua2 xe.tex > /dev/null || true) \
+    && (xelatex -interaction=nonstopmode xe.tex > /dev/null || true) \
+    && cd / && rm -rf /tmp/warm \
+    && chmod -R a+rwX /work
 
 WORKDIR /work
 EXPOSE 8080
