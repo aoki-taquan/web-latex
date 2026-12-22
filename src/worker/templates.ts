@@ -105,6 +105,8 @@ See \\cite{knuth1984texbook}.
 
 \\begin{document}
 
+Hello, world!
+
 \\end{document}
 `,
     },
