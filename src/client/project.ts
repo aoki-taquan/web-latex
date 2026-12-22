@@ -35,6 +35,12 @@ interface TreeNode {
   children?: Map<string, TreeNode>;
 }
 
+/** A ZIP chosen on the home page, to be unpacked into the project that was just created for it. */
+let pendingImport: File | null = null;
+export function importOnOpen(file: File): void {
+  pendingImport = file;
+}
+
 export async function openProject(root: HTMLElement, id: string, user: User): Promise<void> {
   const api = `/api/projects/${id}`;
   const info = await fetch(`${api}/info`);
@@ -53,6 +59,8 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
 
   const role = ((await info.json()) as { role: Role }).role;
   const canEdit = role !== 'view';
+  // Editors will compile soon: start the sandbox while the editor is still loading.
+  if (canEdit) void fetch(`${api}/warm`, { method: 'POST' }).catch(() => {});
 
   // ------------------------------------------------------------- document
   const doc = new Y.Doc();
@@ -453,6 +461,9 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
             role: 'treeitem',
             tabIndex: 0,
             title: child.path,
+            dataset: { path: child.path },
+            'aria-expanded': isDir ? String(!isCollapsed) : undefined,
+            'aria-selected': String(child.path === selected),
             style: `padding-left:${8 + depth * 14}px`,
           },
           h('span', { class: 'row-icon' }, isDir ? (isCollapsed ? '▸' : '▾') : fileIcon(child.name)),
@@ -497,9 +508,27 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
         };
         row.addEventListener('click', activate);
         row.addEventListener('keydown', (e) => {
+          if (e.target !== row) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             activate();
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            // Arrow keys walk the visible rows, like a file manager.
+            e.preventDefault();
+            const rows = [...treeEl.querySelectorAll<HTMLElement>('.row')];
+            rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+          } else if (isDir && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+            e.preventDefault();
+            if ((e.key === 'ArrowLeft') !== isCollapsed) {
+              activate();
+              treeEl.querySelector<HTMLElement>(`.row[data-path="${CSS.escape(child.path)}"]`)?.focus();
+            }
+          } else if (e.key === 'F2' && canEdit) {
+            e.preventDefault();
+            void (isDir ? renameFolder(child.path) : renameEntry(child.path));
+          } else if (e.key === 'Delete' && canEdit) {
+            e.preventDefault();
+            void deleteEntries(isDir ? allPaths().filter((p) => p.startsWith(child.path + '/')) : [child.path], child.path);
           }
         });
         treeEl.append(row);
@@ -1044,6 +1073,7 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
       [`${mod} + S / ${mod} + Enter`, 'コンパイル'],
       [`${mod} + J`, 'カーソル位置を PDF で表示'],
       ['PDF をダブルクリック', '対応するソースの行へ移動'],
+      ['ファイル一覧で ↑ ↓ / F2 / Delete', '移動 / 名前変更 / 削除'],
       [`${mod} + P`, 'ファイルをすばやく開く'],
       [`${mod} + Shift + F`, 'プロジェクト内を検索'],
       [`${mod} + F`, '検索と置換'],
@@ -1195,7 +1225,14 @@ export async function openProject(root: HTMLElement, id: string, user: User): Pr
 
     // First visit to a project that has never been built: show something right away.
     const b = buildState();
-    if ((b.version ?? 0) === 0 && !isCompiling() && canEdit) void compile();
+    if (pendingImport && canEdit) {
+      const file = pendingImport;
+      pendingImport = null;
+      void importZip(file).then(() => {
+        select(exists(mainFile()) ? mainFile() : (allPaths()[0] ?? null));
+        if (allPaths().length > 0) void compile();
+      });
+    } else if ((b.version ?? 0) === 0 && !isCompiling() && canEdit && allPaths().length > 0) void compile();
     else void loadOutput();
   };
   if (provider.synced) start();

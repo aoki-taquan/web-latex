@@ -355,9 +355,9 @@ export class ProjectRoom extends DurableObject<Env> {
   // ------------------------------------------------------------------- RPC
 
   /** Called once by the worker when a project is created. */
-  async init(id: string, name: string, template: TemplateId, owner: Owner): Promise<void> {
+  async init(id: string, name: string, template: TemplateId | 'empty', owner: Owner): Promise<void> {
     if (this.projectId) return;
-    const tpl = TEMPLATES[template] ?? TEMPLATES.blank;
+    const tpl = template === 'empty' ? { engine: 'pdflatex' as Engine, files: {} } : (TEMPLATES[template] ?? TEMPLATES.blank);
     this.doc.transact(() => {
       const files = this.doc.getMap<Y.Text>(Y_FILES);
       for (const [path, content] of Object.entries(tpl.files)) files.set(path, new Y.Text(content));
@@ -405,6 +405,11 @@ export class ProjectRoom extends DurableObject<Env> {
       return role === 'owner' ? this.deleteProject() : json({ error: 'オーナーだけが削除できます' }, 403);
     }
     if (rest === '/compile' && request.method === 'POST') return canEdit ? this.handleCompile(request) : readOnly();
+    if (rest === '/warm' && request.method === 'POST') {
+      // An editor opened the project: boot the sandbox now so the first compile does not wait for it.
+      if (canEdit && !this.env.COMPILER_URL) this.ctx.waitUntil(getContainer(this.env.COMPILER, this.projectId!).warm());
+      return json({ ok: true });
+    }
     if (rest === '/history' && request.method === 'GET') return this.historyList();
     const snap = rest.match(/^\/history\/(\d+)$/);
     if (snap && request.method === 'GET') return this.historyGet(Number(snap[1]));

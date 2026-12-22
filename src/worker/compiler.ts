@@ -20,6 +20,18 @@ export class LatexCompiler extends Container<Env> {
     return this.containerFetch(request, 8080);
   }
 
+  /** Start the sandbox ahead of the first compile. Errors are left for the compile itself to report. */
+  async warm(): Promise<void> {
+    try {
+      await this.startAndWaitForPorts({
+        ports: 8080,
+        cancellationOptions: { instanceGetTimeoutMS: 90_000, portReadyTimeoutMS: 180_000 },
+      });
+    } catch (err) {
+      console.warn('pre-warming the compiler failed', err);
+    }
+  }
+
   /** True when the sandbox is up, i.e. the build directory of the last compile still exists. */
   async isAwake(): Promise<boolean> {
     return this.ctx.container?.running ?? false;

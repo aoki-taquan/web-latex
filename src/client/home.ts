@@ -11,7 +11,33 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
     ...TEMPLATES.map((t) => h('option', { value: t }, TEMPLATE_LABELS[t])),
   );
   const createBtn = h('button', { class: 'btn primary', type: 'submit' }, '新規プロジェクト');
-  const form = h('form', { class: 'create' }, nameInput, templateSelect, createBtn);
+  const zipInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true });
+  const zipBtn = h('button', { class: 'btn', type: 'button', title: 'Overleaf などからダウンロードした ZIP をそのまま取り込めます', onclick: () => zipInput.click() }, 'ZIP から作成');
+  zipInput.addEventListener('change', async () => {
+    const file = zipInput.files?.[0];
+    zipInput.value = '';
+    if (!file) return;
+    zipBtn.disabled = true;
+    zipBtn.textContent = '作成中…';
+    try {
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: nameInput.value.trim() || file.name.replace(/\.zip$/i, ''), template: 'empty' }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const { id } = (await res.json()) as { id: string };
+      // Hand the archive to the project screen, which unpacks it once the document is connected.
+      const { importOnOpen } = await import('./project');
+      importOnOpen(file);
+      navigate(`/p/${id}`);
+    } catch {
+      toast('プロジェクトを作成できませんでした', 'error');
+      zipBtn.disabled = false;
+      zipBtn.textContent = 'ZIP から作成';
+    }
+  });
+  const form = h('form', { class: 'create' }, nameInput, templateSelect, createBtn, zipBtn, zipInput);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     createBtn.disabled = true;

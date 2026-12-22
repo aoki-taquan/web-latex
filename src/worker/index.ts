@@ -55,9 +55,11 @@ export default {
 
     if (path === '/api/projects' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { name?: string; template?: string };
-      const template = (TEMPLATE_IDS as readonly string[]).includes(body.template ?? '')
-        ? (body.template as TemplateId)
-        : 'ja-lualatex';
+      // "empty" is for projects that are filled from an uploaded ZIP right after creation.
+      const template =
+        body.template === 'empty' || (TEMPLATE_IDS as readonly string[]).includes(body.template ?? '')
+          ? (body.template as TemplateId | 'empty')
+          : 'ja-lualatex';
       const name = (typeof body.name === 'string' ? body.name.trim() : '').slice(0, 200) || '無題のプロジェクト';
       const id = newProjectId();
       await env.ROOM.get(env.ROOM.idFromName(id)).init(id, name, template, user);
