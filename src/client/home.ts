@@ -47,7 +47,9 @@ export function showHome(root: HTMLElement, navigate: (path: string) => void, us
       const zip = await fetch('/api/import/github', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo }) });
       if (!zip.ok) throw new Error(((await zip.json().catch(() => null)) as { error?: string } | null)?.error ?? '取得できませんでした');
       const name = nameInput.value.trim() || decodeURIComponent(zip.headers.get('x-wl-name') ?? '') || 'GitHub から';
-      const blob = await zip.blob();
+      const blob = await zip.blob().catch(() => {
+        throw new Error('リポジトリが大きすぎるか、取得が中断されました（50 MB まで）');
+      });
       const res = await fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, template: 'empty' }) });
       if (!res.ok) throw new Error('プロジェクトを作成できませんでした');
       const { id } = (await res.json()) as { id: string };

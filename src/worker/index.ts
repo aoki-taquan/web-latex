@@ -54,7 +54,18 @@ export default {
       }).catch(() => null);
       if (!upstream?.ok) return json({ error: upstream?.status === 404 ? 'リポジトリが見つかりません（公開リポジトリのみ対応しています）' : 'GitHub から取得できませんでした' }, 502);
       if (Number(upstream.headers.get('content-length') ?? 0) > 50 * 1024 * 1024) return json({ error: 'リポジトリが大きすぎます（50 MB まで）' }, 413);
-      return new Response(upstream.body, { headers: { 'content-type': 'application/zip', 'x-wl-name': encodeURIComponent(m[2]) } });
+      // GitHub usually sends no length for these archives, so the limit is also enforced while streaming.
+      let received = 0;
+      const capped = upstream.body!.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            received += chunk.byteLength;
+            if (received > 50 * 1024 * 1024) controller.error(new Error('too large'));
+            else controller.enqueue(chunk);
+          },
+        }),
+      );
+      return new Response(capped, { headers: { 'content-type': 'application/zip', 'x-wl-name': encodeURIComponent(m[2]) } });
     }
 
     const directory = env.USERS.get(env.USERS.idFromName(user.id));
